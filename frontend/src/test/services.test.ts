@@ -63,6 +63,7 @@ describe("score", () => {
     expect(temperatureFromScore(20)).toBe("COLD");
     expect(temperatureFromScore(50)).toBe("WARM");
     expect(temperatureFromScore(80)).toBe("HOT");
+    expect(temperatureFromScore(75, { hotThreshold: 80, warmThreshold: 50 })).toBe("WARM");
   });
 
   it("computes a coherent lead score", () => {

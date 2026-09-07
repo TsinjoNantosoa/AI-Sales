@@ -102,7 +102,7 @@ export const leadService = {
         needDescription: data.needDescription,
         estimatedValue: data.estimatedValue,
         score,
-        temperature: data.temperature ?? temperatureFromScore(score),
+        temperature: data.temperature ?? temperatureFromScore(score, settings.leadScoring),
         status: data.status ?? "NEW",
         assignedUserId: data.assignedUserId ?? settings.leadManagement.defaultAssigneeId,
         consentGiven: data.consentGiven ?? true,
@@ -191,9 +191,10 @@ export const leadService = {
       const lead = getDatabase().leads.find((l) => l.id === id);
       if (!lead) throw new Error("Lead not found");
       const breakdown = computeLeadScore(lead);
+      const thresholds = getDatabase().settings.leadScoring;
       return repoUpdateLead(id, {
         score: breakdown.total,
-        temperature: temperatureFromScore(breakdown.total),
+        temperature: temperatureFromScore(breakdown.total, thresholds),
       });
     }
     return apiClient.post(`/leads/${id}/score`);

@@ -67,9 +67,14 @@ ignore = ["B008", "N818", "E501", "E741", "N803", "N806", "ASYNC109"]
 python_version = "3.11"
 strict = false
 ignore_missing_imports = true
+follow_imports_for_stubs = true
 warn_unused_ignores = true
 check_untyped_defs = true
 packages = ["app"]
+
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

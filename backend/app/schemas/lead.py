@@ -36,6 +36,7 @@ class LeadOut(APIModel):
     created_at: str
     updated_at: str
     company_size: str | None = None
+    decision_authority: str | None = None
 
 
 class LeadCreate(APIModel):

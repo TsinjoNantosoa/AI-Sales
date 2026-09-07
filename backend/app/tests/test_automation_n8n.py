@@ -212,7 +212,6 @@ async def test_n8n_trigger_requires_internal_key():
 
 @pytest.mark.asyncio
 async def test_n8n_trigger_rejects_invalid_key():
-    settings = get_settings()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(

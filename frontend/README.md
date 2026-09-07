@@ -33,7 +33,6 @@ Les mots de passe ne sont **jamais** stockés dans `localStorage`.
 VITE_API_URL=http://localhost:8000/api/v1
 VITE_USE_MOCKS=true
 VITE_APP_NAME=AI Sales Assistant
-VITE_DEFAULT_LANGUAGE=en
 ```
 
 - `VITE_USE_MOCKS=true` → repository mock partagé + `localStorage`

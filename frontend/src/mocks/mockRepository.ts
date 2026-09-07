@@ -35,7 +35,7 @@ import type {
 } from "@/types";
 import { STORAGE_KEYS } from "@/lib/constants";
 import { relativeToNow, daysAgo, hoursAgo, minutesAgo, daysFromNow, dateOnlyFromNow } from "@/lib/dates";
-import { temperatureFromScore } from "@/lib/score";
+import { computeLeadScore, temperatureFromScore } from "@/lib/score";
 
 export interface MockDatabase {
   users: User[];
@@ -990,20 +990,21 @@ export function applyQualificationAnswer(
     else if (lower.includes("30")) patch.timeline = "Within 30 days";
     else patch.timeline = "Within 3 months";
   }
+  if (step === 5) patch.decisionAuthority = answer;
 
-  const base = 25 + step * 12;
-  let bonus = 0;
-  if (patch.budgetMax && patch.budgetMax >= 5000) bonus += 15;
-  if (patch.timeline === "Immediately") bonus += 12;
-  else if (patch.timeline === "Within 30 days") bonus += 8;
-  if (lower.includes("yes") || lower.includes("decide")) bonus += 10;
-  if (patch.serviceInterest) bonus += 8;
-
-  const score = Math.min(100, base + bonus);
-  const temperature = temperatureFromScore(score);
+  const nextLead = { ...lead, ...patch };
+  const score = computeLeadScore(nextLead).total;
+  const thresholds = getDatabase().settings.leadScoring;
+  const temperature = temperatureFromScore(score, thresholds);
   const wasHot = lead.temperature === "HOT";
   const status: LeadStatus =
-    score >= 70 ? "QUALIFIED" : score >= 40 ? "QUALIFYING" : lead.status === "NEW" ? "CONTACTED" : lead.status;
+    score >= thresholds.autoQualifyAt
+      ? "QUALIFIED"
+      : score >= thresholds.warmThreshold
+        ? "QUALIFYING"
+        : lead.status === "NEW"
+          ? "CONTACTED"
+          : lead.status;
 
   const updated = updateLead(leadId, {
     ...patch,

@@ -20,6 +20,7 @@ import { appointmentService } from "@/services/appointmentService";
 import { taskService } from "@/services/taskService";
 import { automationService } from "@/services/automationService";
 import { queryKeys } from "@/lib/queryKeys";
+import { computeLeadScore } from "@/lib/score";
 import { formatCurrency, formatDate, formatDateTime, timeAgo, cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useAuthStore } from "@/stores/authStore";
@@ -145,12 +146,14 @@ export function LeadDetailPage() {
   const appointments = allAppointments.filter((a) => a.leadId === lead.id);
   const tasks = allTasks.filter((t) => t.leadId === lead.id);
 
+  const calculatedBreakdown = computeLeadScore(lead);
   const scoreBreakdown = [
-    { label: "Budget Fit", points: Math.round(lead.score * 0.29), max: 25, color: "bg-blue-500" },
-    { label: "Urgency", points: Math.round(lead.score * 0.23), max: 20, color: "bg-purple-500" },
-    { label: "Service Fit", points: Math.round(lead.score * 0.23), max: 20, color: "bg-green-500" },
-    { label: "Decision Authority", points: Math.round(lead.score * 0.12), max: 10, color: "bg-orange-500" },
-    { label: "Profile Completeness", points: Math.round(lead.score * 0.13), max: 25, color: "bg-teal-500" },
+    { label: "Budget Fit", points: calculatedBreakdown.budgetFit, max: 25, color: "bg-blue-500" },
+    { label: "Urgency", points: calculatedBreakdown.urgency, max: 20, color: "bg-purple-500" },
+    { label: "Service Fit", points: calculatedBreakdown.serviceFit, max: 18, color: "bg-green-500" },
+    { label: "Decision Authority", points: calculatedBreakdown.decisionAuthority, max: 15, color: "bg-orange-500" },
+    { label: "Company Size", points: calculatedBreakdown.companySize, max: 12, color: "bg-indigo-500" },
+    { label: "Profile Completeness", points: calculatedBreakdown.profileCompleteness, max: 15, color: "bg-teal-500" },
   ];
 
   return (

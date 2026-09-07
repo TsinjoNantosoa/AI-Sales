@@ -70,7 +70,7 @@ Il est recalculé à la création du lead, puis mis à jour pendant la conversat
 | **40 – 69** | **WARM** | Nurturing / qualification continue |
 | **0 – 39** | **COLD** | Nurturing léger, ne pas saturer le commercial |
 
-### Les 6 critères du score (total max 100)
+### Les 6 critères du score (105 points possibles, score plafonné à 100)
 
 | Critère | Points max | Ce qui influence le score |
 |---------|-----------:|---------------------------|
@@ -111,7 +111,6 @@ Sur la fiche lead (`/app/leads/:id`) :
 - Score **/100**
 - Badge **HOT / WARM / COLD**
 - Breakdown (Budget, Urgency, Service Fit, etc.)
-- Historique de recalcul du score
 - Recommandation : *Prioritize outreach* (Hot) ou *Nurture* (Warm/Cold)
 
 ---

@@ -48,17 +48,17 @@ Looking forward to speaking with you.
 {{salesperson_name}}`,
 };
 
+const SCORING_FACTOR_MAXIMA = [
+  { key: "budget", label: "Budget fit", points: 25 },
+  { key: "urgency", label: "Urgency", points: 20 },
+  { key: "service-fit", label: "Service fit", points: 18 },
+  { key: "decision-authority", label: "Decision authority", points: 15 },
+  { key: "company-size", label: "Company size", points: 12 },
+  { key: "profile-completeness", label: "Profile completeness", points: 15 },
+] as const;
+
 type LocalExtras = {
   website: string;
-  autoQualifyOnScore: boolean;
-  scoringWeights: {
-    budget: number;
-    urgency: number;
-    serviceFit: number;
-    decisionAuthority: number;
-    companySize: number;
-    profileCompleteness: number;
-  };
   welcomeMessage: string;
   confidenceThreshold: number;
   secondFollowUpDays: number;
@@ -74,10 +74,6 @@ type LocalExtras = {
 
 const DEFAULT_EXTRAS: LocalExtras = {
   website: "https://aisales.demo",
-  autoQualifyOnScore: true,
-  scoringWeights: {
-    budget: 25, urgency: 20, serviceFit: 20, decisionAuthority: 10, companySize: 10, profileCompleteness: 15,
-  },
   welcomeMessage: "Hello! I'm Ava, your AI Sales Assistant. How can I help you today?",
   confidenceThreshold: 0.75,
   secondFollowUpDays: 3,
@@ -160,6 +156,9 @@ export function SettingsPage() {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-foreground">{t("pages.settings.title")}</h1>
         <p className="text-sm text-muted-foreground">{t("pages.settings.subtitle")}</p>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Only values submitted by a Save button are persisted. Controls labeled “UI preview” do not change backend runtime behavior.
+        </p>
       </div>
 
       <Tabs defaultValue="general">
@@ -182,7 +181,7 @@ export function SettingsPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Website</Label>
+                  <Label>Website (UI preview)</Label>
                   <Input
                     value={extras.website}
                     onChange={(e) => setExtras({ ...extras, website: e.target.value })}
@@ -260,16 +259,6 @@ export function SettingsPage() {
                     onCheckedChange={(v) => setDraft({ ...draft, leadManagement: { ...draft.leadManagement, autoAssign: v } })}
                   />
                 </div>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium">Auto-qualify on Score</p>
-                    <p className="text-xs text-muted-foreground">Automatically move leads to QUALIFIED when score &gt;= 60</p>
-                  </div>
-                  <Switch
-                    checked={extras.autoQualifyOnScore}
-                    onCheckedChange={(v) => setExtras({ ...extras, autoQualifyOnScore: v })}
-                  />
-                </div>
               </div>
               <div className="space-y-1.5">
                 <Label>Lead Inactivity Delay (days)</Label>
@@ -298,31 +287,20 @@ export function SettingsPage() {
           <div className="max-w-xl space-y-4">
             <div className="bg-card border border-border rounded-xl p-5 space-y-5">
               <h3 className="font-semibold">Scoring Criteria</h3>
-              <p className="text-sm text-muted-foreground">Adjust the maximum points for each scoring criterion. Total should add up to 100.</p>
-              {Object.entries(extras.scoringWeights).map(([key, value]) => (
-                <div key={key}>
-                  <div className="flex items-center justify-between mb-2">
-                    <Label className="capitalize">{key.replace(/([A-Z])/g, " $1").trim()}</Label>
-                    <span className="text-sm font-bold text-primary">{value} pts</span>
+              <p className="text-sm text-muted-foreground">
+                Factor maxima are fixed by the backend scoring service. The six maxima total 105 points; the final score is capped at 100.
+              </p>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {SCORING_FACTOR_MAXIMA.map((factor) => (
+                  <div key={factor.key} className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+                    <span className="text-sm">{factor.label}</span>
+                    <span className="text-sm font-bold text-primary">{factor.points} pts</span>
                   </div>
-                  <Slider
-                    value={[value]}
-                    min={0}
-                    max={30}
-                    step={5}
-                    onValueChange={([v]) => setExtras({
-                      ...extras,
-                      scoringWeights: { ...extras.scoringWeights, [key]: v },
-                    })}
-                    className="w-full"
-                  />
-                </div>
-              ))}
+                ))}
+              </div>
               <div className="p-3 rounded-lg bg-primary/5 border border-primary/20">
                 <p className="text-sm">
-                  Total: <strong className={Object.values(extras.scoringWeights).reduce((s, v) => s + v, 0) === 100 ? "text-green-600" : "text-red-600"}>
-                    {Object.values(extras.scoringWeights).reduce((s, v) => s + v, 0)} / 100
-                  </strong>
+                  Configurable rules: <strong>temperature thresholds and auto-qualification threshold</strong>
                 </p>
               </div>
               <div className="grid grid-cols-3 gap-3 pt-2 border-t border-border">
@@ -394,7 +372,7 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label>Welcome Message</Label>
+                <Label>Welcome Message (UI preview)</Label>
                 <Textarea
                   value={extras.welcomeMessage}
                   onChange={(e) => setExtras({ ...extras, welcomeMessage: e.target.value })}
@@ -404,7 +382,7 @@ export function SettingsPage() {
               <div className="space-y-3">
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <Label>Confidence Threshold</Label>
+                    <Label>Confidence Threshold (UI preview)</Label>
                     <span className="text-sm font-bold text-primary">{(extras.confidenceThreshold * 100).toFixed(0)}%</span>
                   </div>
                   <Slider
@@ -472,7 +450,7 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="flex items-center justify-between">
-                <Label>Second Follow-up Delay</Label>
+                <Label>Second Follow-up Delay (UI preview)</Label>
                 <div className="flex items-center gap-2">
                   <Input
                     type="number"
@@ -484,7 +462,7 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="flex items-center justify-between">
-                <Label>Final Follow-up Delay</Label>
+                <Label>Final Follow-up Delay (UI preview)</Label>
                 <div className="flex items-center gap-2">
                   <Input
                     type="number"
@@ -512,7 +490,7 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">Stop After Reply</p>
+                  <p className="text-sm font-medium">Stop After Reply (UI preview)</p>
                   <p className="text-xs text-muted-foreground">Stop follow-up sequence when lead replies</p>
                 </div>
                 <Switch
@@ -568,7 +546,7 @@ export function SettingsPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Body</Label>
+                <Label>Body (UI preview)</Label>
                 <Textarea
                   value={extras.templateBodies[activeTemplate] ?? "Email template body..."}
                   onChange={(e) => setExtras({
@@ -688,7 +666,7 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">Login Alerts</p>
+                  <p className="text-sm font-medium">Login Alerts (UI preview)</p>
                   <p className="text-xs text-muted-foreground">Email alerts on new login from unknown devices</p>
                 </div>
                 <Switch
@@ -698,7 +676,7 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">Audit Logging</p>
+                  <p className="text-sm font-medium">Audit Logging (UI preview)</p>
                   <p className="text-xs text-muted-foreground">Log all user actions for compliance</p>
                 </div>
                 <Switch
@@ -708,7 +686,7 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm font-medium">Webhook Signature Validation</p>
+                  <p className="text-sm font-medium">Webhook Signature Validation (UI preview)</p>
                   <p className="text-xs text-muted-foreground">Validate webhook payloads from n8n</p>
                 </div>
                 <Switch

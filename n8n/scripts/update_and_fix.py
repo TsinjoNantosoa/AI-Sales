@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Update imported workflows with fixed expressions and activate Error Handler."""
 import json
+import os
 import pathlib
 import time
 import urllib.error
 import urllib.request
 
-API_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZDYyZGQ4Ny1lOWU0LTQyM2MtODUyOS0zZGVkZjNkM2E0ZTAiLCJpc3MiOiJuOG4iLCJhdWQiOiJwdWJsaWMtYXBpIiwianRpIjoiNjllMjgxODctOWZhMS00MGQ4LThkMzQtYzYwNGRhNGUxNWY4IiwiaWF0IjoxNzg2NTM3NTM5LCJleHAiOjE3OTE2Njk2MDB9.Z4GOqBNbU0QFxHp5dvsXYHchYeuRhww6QJsTsNqZBmY"
-N8N_URL = "http://localhost:5678"
+API_KEY = os.environ.get("N8N_API_KEY")
+N8N_URL = os.environ.get("N8N_BASE_URL", "http://localhost:5678").rstrip("/")
+if not API_KEY:
+    raise SystemExit("N8N_API_KEY is required")
 HEADERS = {"Content-Type": "application/json", "X-N8N-API-KEY": API_KEY}
 WF_DIR = pathlib.Path(__file__).resolve().parents[1] / "workflows"
 

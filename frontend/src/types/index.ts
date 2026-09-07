@@ -29,6 +29,8 @@ export interface Lead {
   budgetMin?: number;
   budgetMax?: number;
   timeline?: string;
+  companySize?: string;
+  decisionAuthority?: string;
   needDescription: string;
   estimatedValue?: number;
   score: number;

@@ -30,7 +30,7 @@ from app.schemas.common import AiReplyResponse, ConversationOut, MessageOut, Qua
 from app.services.activity import create_activity
 from app.services.mappers import conversation_to_out, lead_to_out, message_to_out
 from app.services.notification import create_notification
-from app.services.scoring import LeadScoringService, parse_budget_range, temperature_from_score
+from app.services.scoring import LeadScoringService, parse_budget_range
 from app.utils import utcnow
 
 
@@ -221,26 +221,17 @@ class ConversationService:
         if step == 5:
             lead.decision_authority = answer
 
-        base = 25 + step * 12
-        bonus = 0
-        if lead.budget_max and lead.budget_max >= 5000:
-            bonus += 15
-        if lead.timeline == "Immediately":
-            bonus += 12
-        elif lead.timeline == "Within 30 days":
-            bonus += 8
-        if "yes" in lower or "decide" in lower:
-            bonus += 10
-        if lead.service_interest:
-            bonus += 8
-
-        score = min(100, base + bonus)
         from app.services.scoring_thresholds import get_scoring_thresholds
 
         thresholds = await get_scoring_thresholds(self.db)
-        temperature = temperature_from_score(score, thresholds)
-        lead.score = score
-        lead.temperature = temperature
+        lead, score_data = await self.scoring.score_and_persist(
+            lead,
+            reason=f"Qualification step {step}",
+            calculated_by="ai",
+            thresholds=thresholds,
+        )
+        score = int(score_data["total"])
+        temperature = score_data["temperature"]
         if score >= thresholds.auto_qualify_at:
             lead.status = LeadStatus.QUALIFIED
         elif score >= thresholds.warm_threshold:
@@ -248,12 +239,6 @@ class ConversationService:
         elif lead.status == LeadStatus.NEW:
             lead.status = LeadStatus.CONTACTED
         lead.last_interaction_at = utcnow()
-
-        await self.scoring.score_and_persist(
-            lead, reason=f"Qualification step {step}", calculated_by="ai", thresholds=thresholds
-        )
-        lead.score = score
-        lead.temperature = temperature
 
         became_hot = not was_hot and temperature == "HOT"
         if became_hot and lead.assigned_user_id:

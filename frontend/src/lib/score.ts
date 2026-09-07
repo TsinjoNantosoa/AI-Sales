@@ -1,8 +1,16 @@
 import type { Lead, LeadScoreBreakdown, LeadTemperature } from "@/types";
 
-export function temperatureFromScore(score: number): LeadTemperature {
-  if (score >= 70) return "HOT";
-  if (score >= 40) return "WARM";
+type TemperatureThresholds = {
+  hotThreshold?: number;
+  warmThreshold?: number;
+};
+
+export function temperatureFromScore(
+  score: number,
+  thresholds: TemperatureThresholds = {},
+): LeadTemperature {
+  if (score >= (thresholds.hotThreshold ?? 70)) return "HOT";
+  if (score >= (thresholds.warmThreshold ?? 40)) return "WARM";
   return "COLD";
 }
 

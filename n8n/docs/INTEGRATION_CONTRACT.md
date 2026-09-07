@@ -1,6 +1,6 @@
 # Backend + Frontend Integration Contract
 
-This workflow pack was checked against `AI-Sales-main (4)` and targets its existing internal n8n API.
+This workflow pack targets the internal n8n API implemented in this repository.
 
 ## Backend endpoints consumed by n8n
 
@@ -18,15 +18,21 @@ This workflow pack was checked against `AI-Sales-main (4)` and targets its exist
 | GET | `/api/v1/internal/n8n/appointments/reminders/due` | 06 |
 | POST | `/api/v1/internal/n8n/appointments/{appointment_id}/send-reminder` | 06 |
 
-## Final backend changes required before activation
+## Integration status
 
-1. **Webhook authentication**: `N8nClient` must send `X-N8N-Webhook-Key: N8N_WEBHOOK_SECRET` on event webhooks. Keep TLS/HTTPS for public ngrok/cloud traffic.
-2. **n8n Docker version**: update `n8nio/n8n:1.82.1` to the selected stable `n8nio/n8n:2.32.6`, then validate imports.
-3. **n8n environment**: pass `N8N_WEBHOOK_SECRET`, `INTERNAL_API_KEY`, and `AI_SALES_BACKEND_URL` into the n8n container.
-4. **Failure correlation**: change `/executions/failure-report` to first find the existing `WorkflowExecution` by `external_execution_id` (n8n execution ID) and mark that row failed; do not create a second failure row unless no matching execution can be found.
-5. **Appointment action idempotency**: strengthen `appointment_booking_actions()` so calendar sync, confirmation email, notification, activity, and preparation task are individually protected against replay/HTTP retry. Use `event_id` as the operation key.
-6. **Seed/workflow status**: ensure the seven canonical workflow slugs are seeded and can be toggled from the frontend.
-7. **Error Workflow setting**: after import, associate workflow 99 as the Error Workflow of workflows 01–06. This is an n8n-instance setting tied to imported workflow IDs.
+The backend contract is implemented:
+
+- `N8nClient` authenticates event webhooks with `X-N8N-Webhook-Key`;
+- Docker Compose pins n8n 2.32.6 and supplies the required service-to-service environment;
+- failure reports correlate existing executions by n8n execution ID before creating a fallback row;
+- appointment actions reject replays by event ID and deduplicate individual effects;
+- the seed creates the seven canonical workflow records used by the frontend.
+
+Runtime activation still requires instance-specific configuration:
+
+1. import the checked-in workflows into the target n8n instance;
+2. configure non-development secret values;
+3. associate workflow 99 as the Error Workflow for workflows 01–06 after import.
 
 ## Event ownership
 

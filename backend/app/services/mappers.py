@@ -68,6 +68,7 @@ def lead_to_out(lead: Lead) -> LeadOut:
         created_at=to_iso(lead.created_at) or "",
         updated_at=to_iso(lead.updated_at) or "",
         company_size=lead.company_size,
+        decision_authority=lead.decision_authority,
     )
 
 

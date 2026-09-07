@@ -48,7 +48,7 @@ Each event webhook must include:
 X-N8N-Webhook-Key: <N8N_WEBHOOK_SECRET>
 ```
 
-The four public webhook workflows reject requests unless the header matches the secret configured in the n8n container. The existing HMAC headers may remain for tracing/upgrade, but the integration prompt must add this explicit webhook key to the FastAPI `N8nClient`.
+The four webhook workflows reject requests unless the header matches the secret configured in the n8n container. The FastAPI `N8nClient` sends this explicit key together with event tracing headers.
 
 ### n8n → FastAPI
 
@@ -103,7 +103,7 @@ workflows/
 
 ## Important integration items
 
-Read [`docs/INTEGRATION_CONTRACT.md`](docs/INTEGRATION_CONTRACT.md) before running against the current backend. The pack intentionally expects a few final backend integration changes, especially the inbound webhook secret header and failure correlation.
+Read [`docs/INTEGRATION_CONTRACT.md`](docs/INTEGRATION_CONTRACT.md) before activation. The backend contract is implemented; importing the workflows, setting deployment secrets, and associating the global error workflow remain instance-level steps.
 
 ## Generate and validate
 
@@ -146,4 +146,4 @@ The test submits safe sample payloads to the four webhook workflows. It does **n
 
 ## Status boundary
 
-This folder is complete on the **n8n side**, but runtime correctness still depends on the backend integration contract and the actual local import. Google Calendar and real email provider credentials remain separate later phases.
+The checked-in pack and backend contract are aligned, but runtime correctness still depends on importing and activating the workflows in an n8n instance. Google Calendar and real email delivery remain mock adapters rather than production connectors.

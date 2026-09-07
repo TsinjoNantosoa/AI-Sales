@@ -1,8 +1,12 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -12,3 +16,4 @@ htmlcov/
 dist/
 build/
 .coverage.*
+app/tests/

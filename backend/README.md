@@ -63,7 +63,7 @@ HTTP requests commit business data and outbox rows only. The ARQ worker delivers
 |---|---|
 | `N8N_BASE_URL` | Backend → n8n HTTP client (Docker: `http://n8n:5678`) |
 | `N8N_WEBHOOK_URL` | Public webhook base URL injected into the n8n container |
-| `N8N_WEBHOOK_SECRET` | HMAC secret for inbound n8n webhooks |
+| `N8N_WEBHOOK_SECRET` | Shared key sent by FastAPI in `X-N8N-Webhook-Key` |
 | `INTERNAL_API_KEY` | `X-Internal-Key` for internal/n8n callback routes |
 
 Lead scoring thresholds (`hot_threshold`, `warm_threshold`, `auto_qualify_at`) are stored in app settings and consumed by the scoring engine.
