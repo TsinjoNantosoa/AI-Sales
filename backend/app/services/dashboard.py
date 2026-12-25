@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import CurrentUser
-from app.core.enums import AppointmentStatus, ConversationStatus, LeadStatus, LeadTemperature
+from app.core.enums import (
+    AppointmentStatus,
+    ConversationStatus,
+    LeadStatus,
+    LeadTemperature,
+    MessageSender,
+)
 from app.core.permissions import can_access_all_leads
 from app.models.activity import Activity
 from app.models.appointment import Appointment
-from app.models.conversation import Conversation
+from app.models.conversation import Conversation, Message
 from app.models.lead import Lead
 from app.models.user import User
 from app.models.workflow import Workflow, WorkflowExecution
@@ -47,6 +54,60 @@ PIPELINE_STATUSES = [
 ]
 
 
+TREND_PERIOD = timedelta(days=30)
+TREND_DAYS = 30
+
+# Won and later stages have been qualified too
+QUALIFIED_STATUSES = {
+    LeadStatus.QUALIFIED,
+    LeadStatus.MEETING_SCHEDULED,
+    LeadStatus.PROPOSAL_SENT,
+    LeadStatus.NEGOTIATION,
+    LeadStatus.WON,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LeadTotals:
+    total: int
+    new: int
+    qualified: int
+    hot: int
+    conversion_rate: float
+    pipeline_value: float
+
+
+def _lead_totals(leads: list[Lead]) -> LeadTotals:
+    wins = sum(1 for lead in leads if lead.status == LeadStatus.WON)
+    return LeadTotals(
+        total=len(leads),
+        new=sum(1 for lead in leads if lead.status == LeadStatus.NEW),
+        qualified=sum(1 for lead in leads if lead.status in QUALIFIED_STATUSES),
+        hot=sum(1 for lead in leads if lead.temperature == LeadTemperature.HOT),
+        conversion_rate=round(wins / len(leads) * 100, 1) if leads else 0.0,
+        pipeline_value=sum(
+            lead.estimated_value or 0 for lead in leads if lead.status != LeadStatus.LOST
+        ),
+    )
+
+
+def _change(current: float, previous: float) -> float | None:
+    """Change in % from the previous period, or None when there is nothing to compare with."""
+    if not previous:
+        return None
+    return round((current - previous) / previous * 100, 1)
+
+
+def _format_seconds(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 60:
+        return f"{max(1, round(seconds))}s"
+    if seconds < 3600:
+        return f"{round(seconds / 60)}m"
+    return f"{round(seconds / 3600, 1):g}h"
+
+
 class DashboardService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -62,50 +123,72 @@ class DashboardService:
         result = await self.db.execute(select(Lead).where(*conds))
         leads = list(result.scalars().all())
 
-        total = len(leads)
-        new_leads = sum(1 for l in leads if l.status == LeadStatus.NEW)
-        qualified = sum(
-            1
-            for l in leads
-            if l.status
-            in {
-                LeadStatus.QUALIFIED,
-                LeadStatus.MEETING_SCHEDULED,
-                LeadStatus.PROPOSAL_SENT,
-                LeadStatus.NEGOTIATION,
-                LeadStatus.WON,
-            }
+        aq = select(Appointment.created_at).where(
+            Appointment.status != AppointmentStatus.CANCELLED
         )
-        hot = sum(1 for l in leads if l.temperature == LeadTemperature.HOT)
-        pipeline_value = sum(l.estimated_value or 0 for l in leads if l.status != LeadStatus.LOST)
-        wins = sum(1 for l in leads if l.status == LeadStatus.WON)
-        conversion = round((wins / total) * 100, 1) if total else 0.0
-
-        aq = select(Appointment).where(Appointment.status != AppointmentStatus.CANCELLED)
         if not can_access_all_leads(user.role):
             aq = aq.where(Appointment.assigned_user_id == user.uuid)
-        meetings = len((await self.db.execute(aq)).scalars().all())
+        booked_at = list((await self.db.execute(aq)).scalars().all())
+
+        now = utcnow()
+        recent, earlier = now - TREND_PERIOD, now - 2 * TREND_PERIOD
+        everything = _lead_totals(leads)
+        current = _lead_totals([lead for lead in leads if lead.created_at >= recent])
+        previous = _lead_totals([lead for lead in leads if earlier <= lead.created_at < recent])
+        response_time = await self._first_response_seconds(user)
 
         return DashboardOverview(
-            total_leads=total,
-            new_leads=new_leads,
-            qualified_leads=qualified,
-            hot_leads=hot,
-            meetings_booked=meetings,
-            conversion_rate=conversion,
-            pipeline_value=pipeline_value,
-            average_response_time_seconds=120,
-            avg_response_time="2m",
+            total_leads=everything.total,
+            new_leads=everything.new,
+            qualified_leads=everything.qualified,
+            hot_leads=everything.hot,
+            meetings_booked=len(booked_at),
+            conversion_rate=everything.conversion_rate,
+            pipeline_value=everything.pipeline_value,
+            average_response_time_seconds=round(response_time or 0, 1),
+            avg_response_time=_format_seconds(response_time),
             changes=DashboardChanges(
-                total_leads=8.2,
-                new_leads=12.0,
-                qualified_leads=5.1,
-                hot_leads=3.4,
-                meetings_booked=6.0,
-                conversion_rate=1.2,
-                pipeline_value=4.5,
+                total_leads=_change(current.total, previous.total),
+                new_leads=_change(current.new, previous.new),
+                qualified_leads=_change(current.qualified, previous.qualified),
+                hot_leads=_change(current.hot, previous.hot),
+                meetings_booked=_change(
+                    sum(1 for d in booked_at if d >= recent),
+                    sum(1 for d in booked_at if earlier <= d < recent),
+                ),
+                conversion_rate=_change(current.conversion_rate, previous.conversion_rate),
+                pipeline_value=_change(current.pipeline_value, previous.pipeline_value),
             ),
         )
+
+    async def _first_response_seconds(self, user: CurrentUser) -> float | None:
+        """Average delay between a visitor's first message and the first answer to it."""
+        asked = (
+            select(Message.conversation_id, func.min(Message.created_at).label("at"))
+            .where(Message.sender_type.in_([MessageSender.USER, MessageSender.LEAD]))
+            .group_by(Message.conversation_id)
+            .subquery()
+        )
+        answered = (
+            select(Message.conversation_id, func.min(Message.created_at).label("at"))
+            .join(asked, asked.c.conversation_id == Message.conversation_id)
+            .where(
+                Message.sender_type.in_([MessageSender.AI, MessageSender.AGENT]),
+                Message.created_at >= asked.c.at,
+            )
+            .group_by(Message.conversation_id)
+            .subquery()
+        )
+        result = await self.db.execute(
+            select(func.avg(func.extract("epoch", answered.c.at - asked.c.at)))
+            .select_from(asked)
+            .join(answered, answered.c.conversation_id == asked.c.conversation_id)
+            .join(Conversation, Conversation.id == asked.c.conversation_id)
+            .join(Lead, Lead.id == Conversation.lead_id)
+            .where(*self._lead_filter(user))
+        )
+        value = result.scalar_one_or_none()
+        return None if value is None else float(value)
 
     async def pipeline(self, user: CurrentUser) -> list[PipelineStage]:
         conds = self._lead_filter(user)
@@ -144,10 +227,9 @@ class DashboardService:
         for l in leads:
             day = l.created_at.date().isoformat() if l.created_at else utcnow().date().isoformat()
             by_day[day].append(l)
-        # last 14 days
         points: list[LeadTrendPoint] = []
         today = utcnow().date()
-        for i in range(13, -1, -1):
+        for i in range(TREND_DAYS - 1, -1, -1):
             d = (today - timedelta(days=i)).isoformat()
             group = by_day.get(d, [])
             points.append(
@@ -158,11 +240,7 @@ class DashboardService:
                         1
                         for l in group
                         if l.status
-                        in {
-                            LeadStatus.QUALIFIED,
-                            LeadStatus.MEETING_SCHEDULED,
-                            LeadStatus.WON,
-                        }
+                        in QUALIFIED_STATUSES
                     ),
                     value=sum(l.estimated_value or 0 for l in group),
                 )
@@ -190,7 +268,7 @@ class DashboardService:
                 1
                 for l in group
                 if l.status
-                in {LeadStatus.QUALIFIED, LeadStatus.MEETING_SCHEDULED, LeadStatus.WON}
+                in QUALIFIED_STATUSES
             )
             wins = sum(1 for l in group if l.status == LeadStatus.WON)
             n = len(group) or 1
@@ -227,7 +305,7 @@ class DashboardService:
                         1
                         for lead in user_leads
                         if lead.status
-                        in {LeadStatus.QUALIFIED, LeadStatus.MEETING_SCHEDULED, LeadStatus.WON}
+                        in QUALIFIED_STATUSES
                     ),
                     meetings=len(user_meetings),
                     wins=len(won_leads),

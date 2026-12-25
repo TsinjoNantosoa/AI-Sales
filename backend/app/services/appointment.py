@@ -6,12 +6,16 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import CurrentUser
 from app.core.enums import ActivityType, AppointmentStatus, LeadStatus, NotificationCategory
-from app.core.exceptions import AppointmentConflictError, NotFoundError
+from app.core.exceptions import (
+    AppointmentConflictError,
+    NotFoundError,
+    ValidationAppError,
+)
 from app.core.permissions import can_access_all_leads, ensure_appointment_access, ensure_permission
 from app.models.appointment import Appointment
 from app.models.lead import Lead
@@ -39,6 +43,13 @@ BUSINESS_SLOTS = [
     "16:30",
     "17:00",
 ]
+
+
+def _zone(name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
 
 
 class AppointmentService:
@@ -75,12 +86,48 @@ class AppointmentService:
         self._assert_access(appt, user)
         return appointment_to_out(appt)
 
+    async def free_slots(
+        self,
+        user_id: uuid.UUID,
+        date: str,
+        zone: ZoneInfo,
+        *,
+        duration: int = 30,
+        start_hhmm: str = "00:00",
+        end_hhmm: str = "24:00",
+    ) -> list[str]:
+        """Slots of ``date`` where a meeting of ``duration`` minutes really fits."""
+        try:
+            midnight = datetime.fromisoformat(f"{date}T00:00:00").replace(tzinfo=zone)
+        except ValueError as exc:
+            raise ValidationAppError("Invalid date format, expected YYYY-MM-DD") from exc
+        result = await self.db.execute(
+            select(Appointment.start_at, Appointment.end_at).where(
+                Appointment.assigned_user_id == user_id,
+                Appointment.status != AppointmentStatus.CANCELLED,
+                Appointment.start_at < midnight + timedelta(days=1),
+                Appointment.end_at > midnight,
+            )
+        )
+        busy = [(start, end) for start, end in result.all()]
+        now = utcnow()
+        day_end = int(end_hhmm[:2]) * 60 + int(end_hhmm[3:])
+        slots: list[str] = []
+        for slot in BUSINESS_SLOTS:
+            finish = int(slot[:2]) * 60 + int(slot[3:]) + duration
+            if slot < start_hhmm or finish > day_end:
+                continue
+            start = self._parse_start(date, slot, zone.key)
+            end = start + timedelta(minutes=duration)
+            if start > now and all(end <= b_start or start >= b_end for b_start, b_end in busy):
+                slots.append(slot)
+        return slots
+
     def _parse_start(self, date: str, time: str, tz: str = "UTC") -> datetime:
         try:
-            zone = ZoneInfo(tz or "UTC")
-        except ZoneInfoNotFoundError:
-            zone = ZoneInfo("UTC")
-        local = datetime.fromisoformat(f"{date}T{time}:00").replace(tzinfo=zone)
+            local = datetime.fromisoformat(f"{date}T{time}:00").replace(tzinfo=_zone(tz))
+        except ValueError as exc:
+            raise ValidationAppError("Invalid date or time") from exc
         return local.astimezone(UTC)
 
     async def _check_conflict(
@@ -91,7 +138,11 @@ class AppointmentService:
         *,
         exclude_id: uuid.UUID | None = None,
     ) -> None:
-        q = select(Appointment).where(
+        # One booking at a time per salesperson: two visitors cannot take the same slot
+        await self.db.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(str(user_id), 0)))
+        )
+        q = select(Appointment.id).where(
             Appointment.assigned_user_id == user_id,
             Appointment.status != AppointmentStatus.CANCELLED,
             Appointment.start_at < end,
@@ -99,8 +150,8 @@ class AppointmentService:
         )
         if exclude_id:
             q = q.where(Appointment.id != exclude_id)
-        result = await self.db.execute(q)
-        if result.scalar_one_or_none():
+        # A long meeting can overlap several others
+        if (await self.db.execute(q.limit(1))).first() is not None:
             raise AppointmentConflictError()
 
     async def create(self, data: AppointmentCreate, user: CurrentUser) -> AppointmentOut:
@@ -187,8 +238,10 @@ class AppointmentService:
         self._assert_access(appt, user)
         payload = data.model_dump(exclude_unset=True)
 
-        date = payload.get("date") or appt.start_at.date().isoformat()
-        time = payload.get("time") or appt.start_at.strftime("%H:%M")
+        # start_at is stored in UTC: read it back in the meeting's own time zone
+        current = appt.start_at.astimezone(_zone(appt.timezone))
+        date = payload.get("date") or current.date().isoformat()
+        time = payload.get("time") or current.strftime("%H:%M")
         duration = payload.get("duration") or appt.duration_minutes
         if any(k in payload for k in ("date", "time", "duration", "assigned_user_id")):
             start = self._parse_start(date, time, payload.get("timezone") or appt.timezone)
@@ -227,24 +280,8 @@ class AppointmentService:
         await self.db.flush()
 
     async def available_slots(
-        self, date: str, user_id: str, *, timezone: str = "UTC"
+        self, date: str, user_id: str, *, timezone: str = "UTC", duration: int = 30
     ) -> list[str]:
-        uid = uuid.UUID(user_id)
-        try:
-            zone = ZoneInfo(timezone or "UTC")
-        except ZoneInfoNotFoundError:
-            zone = ZoneInfo("UTC")
-        result = await self.db.execute(
-            select(Appointment).where(
-                Appointment.assigned_user_id == uid,
-                Appointment.status != AppointmentStatus.CANCELLED,
-            )
+        return await self.free_slots(
+            uuid.UUID(user_id), date, _zone(timezone), duration=duration
         )
-        taken: set[str] = set()
-        for a in result.scalars().all():
-            local_start = a.start_at.astimezone(zone) if a.start_at.tzinfo else a.start_at.replace(
-                tzinfo=UTC
-            ).astimezone(zone)
-            if local_start.date().isoformat() == date:
-                taken.add(local_start.strftime("%H:%M"))
-        return [s for s in BUSINESS_SLOTS if s not in taken]

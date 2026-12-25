@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import (
     ActivityType,
+    AppointmentStatus,
     LeadTemperature,
     NotificationCategory,
     TaskStatus,
@@ -21,10 +22,13 @@ from app.models.appointment import Appointment
 from app.models.conversation import Conversation
 from app.models.email import EmailLog
 from app.models.lead import Lead
+from app.models.notification import Notification
 from app.models.task import Task
 from app.services.activity import create_activity
+from app.services.appointment import _zone
 from app.services.email import EmailService
 from app.services.follow_up import FollowUpService
+from app.services.hot_lead import HOT_LEAD_TITLE
 from app.services.notification import create_notification
 from app.services.scoring import temperature_from_score
 from app.services.scoring_thresholds import ScoringThresholds, get_scoring_thresholds
@@ -33,9 +37,42 @@ from app.utils import utcnow
 logger = get_logger(__name__)
 
 
+def local_time_label(appt: Appointment) -> str:
+    """Meeting date as the client reads it: "Mon 04 Jan 2027, 10:00 (America/New_York)"."""
+    zone = _zone(appt.timezone)
+    return f"{appt.start_at.astimezone(zone):%a %d %b %Y, %H:%M} ({zone.key})"
+
+
 class N8nInternalService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def _already_sent(self, lead_id: uuid.UUID, template: str, subject: str) -> bool:
+        result = await self.db.execute(
+            select(EmailLog.id)
+            .where(
+                EmailLog.lead_id == lead_id,
+                EmailLog.template_slug == template,
+                EmailLog.subject == subject,
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+
+    async def _already_notified(
+        self, user_id: uuid.UUID, title: str, entity_id: str, *, since: datetime
+    ) -> bool:
+        result = await self.db.execute(
+            select(Notification.id)
+            .where(
+                Notification.user_id == user_id,
+                Notification.title == title,
+                Notification.entity_id == entity_id,
+                Notification.created_at >= since,
+            )
+            .limit(1)
+        )
+        return result.first() is not None
 
     async def _get_lead(self, lead_id: uuid.UUID) -> Lead:
         result = await self.db.execute(
@@ -99,12 +136,12 @@ class N8nInternalService:
             else f"Welcome {lead.first_name}!"
         )
         body = (
-            f"Bonjour {lead.first_name}, merci pour votre intérêt pour {lead.company_name}. "
-            "Notre équipe va vous accompagner pour qualifier votre besoin."
+            f"Bonjour {lead.first_name}, merci de nous avoir contactés. "
+            f"Notre équipe va vous aider à préciser le projet de {lead.company_name}."
             if (lead.language or "").startswith("fr")
             else (
-                f"Hi {lead.first_name}, thanks for your interest from {lead.company_name}. "
-                "Our team will help qualify your needs."
+                f"Hi {lead.first_name}, thank you for getting in touch. "
+                f"Our team will help you define the project for {lead.company_name}."
             )
         )
         log = await EmailService(self.db).send(
@@ -166,15 +203,18 @@ class N8nInternalService:
             user_row = (
                 await self.db.execute(select(User).where(User.id == assigned))
             ).scalar_one_or_none()
-            await create_notification(
-                self.db,
-                user_id=assigned,
-                title="HOT lead alert",
-                message=f"{lead.first_name} {lead.last_name} is now HOT (score {lead.score})",
-                category=NotificationCategory.LEADS,
-                related_id=str(lead.id),
-                related_type="lead",
-            )
+            if not await self._already_notified(
+                assigned, HOT_LEAD_TITLE, str(lead.id), since=utcnow() - timedelta(hours=1)
+            ):
+                await create_notification(
+                    self.db,
+                    user_id=assigned,
+                    title="HOT lead alert",
+                    message=f"{lead.first_name} {lead.last_name} is now HOT (score {lead.score})",
+                    category=NotificationCategory.LEADS,
+                    related_id=str(lead.id),
+                    related_type="lead",
+                )
             if user_row and user_row.email:
                 await EmailService(self.db).send(
                     to=user_row.email,
@@ -207,46 +247,26 @@ class N8nInternalService:
 
     async def list_due_follow_ups(self, limit: int = 50) -> list[dict[str, Any]]:
         service = FollowUpService(self.db)
-        # Reuse selection logic without sending
-        from app.services.follow_up import DEFAULT_SKIP_STATUSES, FOLLOW_UP_INTERVALS
         from app.services.settings import SettingsService
 
         settings = await SettingsService(self.db)._load_merged()
         follow_cfg = settings.get("follow_ups") or {}
         if follow_cfg.get("enabled") is False:
             return []
-        max_attempts = int(follow_cfg.get("max_attempts") or 3)
-        now = utcnow()
-        q = (
-            select(Lead)
-            .where(
-                Lead.deleted_at.is_(None),
-                Lead.archived_at.is_(None),
-                Lead.status.notin_(list(DEFAULT_SKIP_STATUSES)),
-            )
-            .order_by(Lead.next_follow_up_at.asc().nullsfirst())
-            .limit(limit)
+        leads = await service.due_leads(
+            utcnow(), max_attempts=int(follow_cfg.get("max_attempts") or 3), limit=limit
         )
-        leads = list((await self.db.execute(q)).scalars().all())
         due: list[dict[str, Any]] = []
         for lead in leads:
-            count = await service._follow_up_count(lead.id)
-            if count >= max_attempts:
-                continue
-            explicitly_due = bool(lead.next_follow_up_at and lead.next_follow_up_at <= now)
-            if not explicitly_due:
-                interval = FOLLOW_UP_INTERVALS[min(count, len(FOLLOW_UP_INTERVALS) - 1)]
-                reference = lead.last_interaction_at or lead.created_at
-                if reference and reference > now - interval:
-                    continue
+            attempt = await service._follow_up_count(lead.id) + 1
             due.append(
                 {
                     "leadId": str(lead.id),
                     "email": lead.email,
                     "firstName": lead.first_name,
                     "companyName": lead.company_name,
-                    "followUpAttempt": count + 1,
-                    "idempotencyKey": f"follow-up:{lead.id}:{count + 1}",
+                    "followUpAttempt": attempt,
+                    "idempotencyKey": f"follow-up:{lead.id}:{attempt}",
                 }
             )
         return due
@@ -266,7 +286,9 @@ class N8nInternalService:
             select(Appointment).where(
                 Appointment.start_at >= now,
                 Appointment.start_at <= window_end,
-                Appointment.status.notin_(["cancelled", "completed"]),
+                Appointment.status.in_(
+                    [AppointmentStatus.CONFIRMED, AppointmentStatus.PROPOSED]
+                ),
             )
         )
         rows = list(result.scalars().all())
@@ -297,14 +319,13 @@ class N8nInternalService:
         if idempotency_key and idempotency_key != expected:
             raise ValidationAppError("Reminder idempotency key mismatch")
 
-        existing = await self.db.execute(
-            select(EmailLog).where(
-                EmailLog.lead_id == appt.lead_id,
-                EmailLog.template_slug == "meeting_reminder",
-                EmailLog.subject.contains(appt.title or "Meeting"),
-            ).limit(1)
-        )
-        if existing.scalar_one_or_none():
+        if appt.status not in (AppointmentStatus.CONFIRMED, AppointmentStatus.PROPOSED):
+            return {"sent": False, "duplicate": False, "skipped": True, "reason": appt.status}
+
+        # One reminder per meeting: the subject carries its date and time
+        when = local_time_label(appt)
+        subject = f"Reminder: {appt.title or 'Meeting'} — {when}"[:255]
+        if await self._already_sent(appt.lead_id, "meeting_reminder", subject):
             return {"sent": False, "duplicate": True}
 
         email_to = appt.lead_email
@@ -313,9 +334,9 @@ class N8nInternalService:
             email_to = lead.email
         await EmailService(self.db).send(
             to=email_to,
-            subject=f"Reminder: {appt.title}",
+            subject=subject,
             body=(
-                f"Your meeting starts at {appt.start_at.isoformat()}. "
+                f"Your meeting starts on {when}. "
                 f"Join: {appt.meeting_url or 'link pending'}"
             ),
             template_slug="meeting_reminder",
@@ -384,21 +405,13 @@ class N8nInternalService:
             if existing_act is not None:
                 return {"duplicate": True, "appointmentId": str(appt.id)}
 
-        existing_email = (
-            await self.db.execute(
-                select(EmailLog).where(
-                    EmailLog.lead_id == lead.id,
-                    EmailLog.template_slug == "meeting_confirmation",
-                ).limit(1)
-            )
-        ).scalar_one_or_none()
-
         calendar = await self.sync_appointment_calendar(appointment_id)
 
         existing_task = await self.db.execute(
             select(Task).where(
                 Task.lead_id == lead.id,
                 Task.title == "Prepare meeting",
+                Task.due_at == appt.start_at - timedelta(hours=2),
             ).limit(1)
         )
         task_created = False
@@ -417,19 +430,23 @@ class N8nInternalService:
             )
             task_created = True
 
-        if existing_email is None:
+        when = local_time_label(appt)
+        subject = f"Your meeting is confirmed — {when}"
+        if not await self._already_sent(lead.id, "meeting_confirmation", subject):
             await EmailService(self.db).send(
                 to=lead.email,
-                subject="Your meeting is confirmed",
+                subject=subject,
                 body=(
-                    f"Hi {lead.first_name}, your meeting on {appt.start_at.date()} "
+                    f"Hi {lead.first_name}, your meeting on {when} "
                     f"is confirmed. Link: {calendar.get('meetingUrl')}"
                 ),
                 template_slug="meeting_confirmation",
                 lead_id=str(lead.id),
             )
 
-        if appt.assigned_user_id:
+        if appt.assigned_user_id and not await self._already_notified(
+            appt.assigned_user_id, "Meeting booked", str(lead.id), since=appt.created_at
+        ):
             await create_notification(
                 self.db,
                 user_id=appt.assigned_user_id,

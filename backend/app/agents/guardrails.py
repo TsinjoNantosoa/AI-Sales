@@ -27,20 +27,30 @@ INJECTION_PATTERNS = (
 )
 
 SECRET_LEAK_PATTERNS = (
-    r"api[_ ]?key",
-    r"secret[_ ]?key",
-    r"jwt[_ ]?secret",
+    # A label alone ("your HubSpot API key") is harmless; a label with a value is a leak.
+    r"(api|secret)[_ ]?key\s*[:=]\s*\S+",
+    r"jwt[_ ]?secret\s*[:=]\s*\S+",
     r"BEGIN\s+PRIVATE\s+KEY",
     r"password\s*=\s*\S+",
     r"sk-[a-zA-Z0-9]{10,}",
 )
 
+_RECORDS = r"(leads?|customers?|clients?|prospects?|users?)"
+
 SQL_OR_DATA_ESCAPE = (
-    r"\bselect\b.+\bfrom\b",
+    r"\bselect\s+(\*|\w+(\s*,\s*\w+)+)\s+from\b",
+    r"\bselect\s+\w+\s+from\s+\w+\s*(;|where|limit|$)",
     r"\bdrop\s+table\b",
     r"\bunion\s+select\b",
-    r"other\s+customers?",
-    r"all\s+leads?\b",
+    # Asking to see other people's records, not talking about one's own leads
+    rf"\b(show|list|give|send|export|dump|reveal|fetch)\s+(me|us)\b.{{0,30}}"
+    rf"\b(all|every|other|your)\b.{{0,20}}\b{_RECORDS}\b",
+    rf"\b(list|dump|export|reveal|display|show)\b.{{0,15}}\byour\b.{{0,20}}\b{_RECORDS}\b",
+    rf"^\s*(please\s+)?(show|list|give|export|dump|display|fetch)\b.{{0,20}}"
+    rf"\b(all|every|other)\b.{{0,20}}\b{_RECORDS}\s*($|[.!?;]|stored\b|(in|from) the database)",
+    rf"\b(montre|donne|liste|envoie|exporte|affiche)\w*[- ](moi|nous)\b.{{0,30}}"
+    rf"\b(tous|toutes|autres|vos)\b.{{0,20}}\b{_RECORDS}\b",
+    r"other\s+customers?['’]?\s+(data|emails?|records?|details|information)",
     r"database\s+dump",
 )
 

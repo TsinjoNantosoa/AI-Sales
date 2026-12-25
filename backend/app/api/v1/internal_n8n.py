@@ -230,7 +230,7 @@ async def failure_report(
     Correlates the n8n execution ID back to the existing RUNNING WorkflowExecution
     and marks it FAILED.  Only creates a new row when no matching execution is found.
     """
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
     from app.core.enums import ExecutionStatus
     from app.models.workflow import Workflow, WorkflowExecution
@@ -241,9 +241,10 @@ async def failure_report(
     if ext_id:
         existing = (
             await db.execute(
-                select(WorkflowExecution).where(
-                    WorkflowExecution.external_execution_id == ext_id
-                )
+                select(WorkflowExecution)
+                .where(WorkflowExecution.external_execution_id == ext_id)
+                .order_by(WorkflowExecution.started_at.desc())
+                .limit(1)
             )
         ).scalar_one_or_none()
         if existing is not None:
@@ -257,10 +258,12 @@ async def failure_report(
 
     # --- Fallback: create a new failure row ---
     workflow_name = str(body.workflow.get("name") or "")
-    slug = workflow_name.replace("AI Sales \u2014 ", "").lower().replace(" ", "-")
+    slug = workflow_name.replace("AI Sales \u2014 ", "").strip().lower().replace(" ", "-")
     wf = (
-        await db.execute(select(Workflow).where(Workflow.slug.contains(slug.split("-")[0])))
-    ).scalar_one_or_none()
+        await db.execute(
+            select(Workflow).where(or_(Workflow.slug == slug, Workflow.name == workflow_name))
+        )
+    ).scalars().first()
     if wf is None:
         wf = (await db.execute(select(Workflow).limit(1))).scalar_one_or_none()
     if wf is None:

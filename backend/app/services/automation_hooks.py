@@ -11,7 +11,7 @@ from app.agents.result import AgentRunResult
 from app.core.enums import LeadTemperature
 from app.models.lead import Lead
 from app.services.automation_events import AutomationEventService
-from app.services.n8n_internal import N8nInternalService
+from app.services.hot_lead import announce_hot_lead
 
 
 async def emit_post_qualification_events(
@@ -25,8 +25,7 @@ async def emit_post_qualification_events(
     trace_id: str | None = None,
 ) -> None:
     became_hot = (
-        previous_temperature != LeadTemperature.HOT
-        and N8nInternalService.is_lead_hot(lead.score, lead.temperature)
+        lead.temperature == LeadTemperature.HOT and previous_temperature != LeadTemperature.HOT
     )
     payload: dict[str, Any] = {
         "leadId": str(lead.id),
@@ -53,21 +52,13 @@ async def emit_post_qualification_events(
         payload=payload,
         correlation_id=trace_id or result.trace_id,
     )
-    if became_hot:
-        await events.emit(
-            "lead.hot",
-            lead_id=lead.id,
-            conversation_id=conversation_id,
-            correlation_id=trace_id or result.trace_id,
-            payload={
-                "leadId": str(lead.id),
-                "score": lead.score,
-                "assignedUserId": str(lead.assigned_user_id)
-                if lead.assigned_user_id
-                else None,
-                "becameHot": True,
-            },
-        )
+    await announce_hot_lead(
+        db,
+        lead,
+        previous_temperature=previous_temperature,
+        conversation_id=conversation_id,
+        correlation_id=trace_id or result.trace_id,
+    )
     # Human handoff is signaled via requiresHuman=true inside the
     # lead.qualification.updated payload — workflow 02 reads it and acts.
     # No separate handoff event is dispatched to n8n (no webhook exists for it).

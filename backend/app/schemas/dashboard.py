@@ -10,13 +10,15 @@ from app.schemas.base import APIModel
 
 
 class DashboardChanges(APIModel):
-    total_leads: float = 0
-    new_leads: float = 0
-    qualified_leads: float = 0
-    hot_leads: float = 0
-    meetings_booked: float = 0
-    conversion_rate: float = 0
-    pipeline_value: float = 0
+    """Last 30 days against the 30 before, in %. None = no earlier period to compare with."""
+
+    total_leads: float | None = None
+    new_leads: float | None = None
+    qualified_leads: float | None = None
+    hot_leads: float | None = None
+    meetings_booked: float | None = None
+    conversion_rate: float | None = None
+    pipeline_value: float | None = None
 
 
 class DashboardOverview(APIModel):

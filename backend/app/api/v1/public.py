@@ -13,11 +13,13 @@ from app.core.exceptions import AuthenticationError
 from app.core.public_tokens import PUBLIC_TOKEN_TYPE, decode_public_token
 from app.core.rate_limit import check_rate_limit
 from app.core.security import decode_token
-from app.schemas.common import AppointmentOut, ConversationOut
+from app.schemas.common import AppointmentOut
 from app.schemas.lead import LeadCreate, LeadOut
 from app.schemas.public import (
     PublicAppointmentCreate,
+    PublicBookingInfo,
     PublicConversationCreate,
+    PublicConversationOut,
     PublicLeadCreateResponse,
     PublicMessageCreate,
     PublicMessageResponse,
@@ -82,19 +84,18 @@ async def public_get_lead(
     return await PublicFlowService(db).get_public_lead(token, lead_id=str(lead_id))
 
 
-@router.post("/conversations", response_model=ConversationOut)
+@router.post("/conversations", response_model=PublicConversationOut)
 async def public_get_or_create_conversation(
     body: PublicConversationCreate,
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     x_public_token: Annotated[str | None, Header(alias="X-Public-Token")] = None,
-) -> ConversationOut:
+) -> PublicConversationOut:
     await check_rate_limit(request, key_suffix="public.conversations", limit="60/minute")
     token = _extract_public_token(
         request, header_token=x_public_token, body_token=body.public_token
     )
-    result = await PublicFlowService(db).get_or_create_conversation(token, body.lead_id)
-    return result["conversation"]
+    return await PublicFlowService(db).get_or_create_conversation(token, body.lead_id)
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=PublicMessageResponse)
@@ -136,13 +137,24 @@ async def public_calendar_slots(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     date: str = Query(...),
-    userId: str | None = Query(default=None),
+    duration: int = Query(default=30, ge=5, le=480),
     x_public_token: Annotated[str | None, Header(alias="X-Public-Token")] = None,
     publicToken: str | None = Query(default=None),
 ) -> list[str]:
     await check_rate_limit(request, key_suffix="public.slots", limit="60/minute")
     token = _extract_public_token(request, header_token=x_public_token, query_token=publicToken)
-    return await PublicFlowService(db).get_public_slots(token, date=date, user_id=userId)
+    return await PublicFlowService(db).get_public_slots(token, date=date, duration=duration)
+
+
+@router.get("/calendar/info", response_model=PublicBookingInfo)
+async def public_calendar_info(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    x_public_token: Annotated[str | None, Header(alias="X-Public-Token")] = None,
+) -> PublicBookingInfo:
+    await check_rate_limit(request, key_suffix="public.booking-info", limit="60/minute")
+    token = _extract_public_token(request, header_token=x_public_token)
+    return await PublicFlowService(db).get_booking_info(token)
 
 
 @router.post("/appointments", response_model=AppointmentOut)

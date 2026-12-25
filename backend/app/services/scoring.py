@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import LeadTemperature
+from app.core.enums import LeadStatus, LeadTemperature
 from app.models.lead import Lead, LeadScore, LeadScoreHistory
 from app.schemas.lead import ScoreBreakdownOut
 from app.services.scoring_thresholds import (
@@ -18,6 +19,7 @@ from app.services.scoring_thresholds import (
 
 __all__ = [
     "LeadScoringService",
+    "advance_status",
     "compute_lead_score",
     "parse_budget_range",
     "temperature_from_score",
@@ -55,22 +57,25 @@ def compute_lead_score(
         urgency = 20
     elif "30" in timeline:
         urgency = 16
-    elif "3 month" in timeline:
+    elif "3 month" in timeline and "more than" not in timeline:
         urgency = 10
 
     service_fit = 10
     interest = (g("service_interest") or "").lower()
-    if "ai" in interest or "automation" in interest or "rag" in interest:
+    # Whole words: "maintenance" or "email" must not count as "AI"
+    if "automation" in interest or re.search(r"\b(ai|ia|rag)\b", interest):
         service_fit = 18
     elif interest:
         service_fit = 14
 
     decision_authority = 8
     auth = (g("decision_authority") or "").lower()
-    if "yes" in auth or "decide" in auth:
-        decision_authority = 15
-    elif "team" in auth:
+    if "team" in auth:
         decision_authority = 10
+    elif re.search(r"\b(no|not|don['’]?t|cannot|can['’]?t|non|pas)\b", auth):
+        decision_authority = 8
+    elif re.search(r"\byes\b|\boui\b|decide|décide|decision[- ]maker|décideur", auth):
+        decision_authority = 15
 
     company_size_score = 8
     size = g("company_size") or ""
@@ -136,16 +141,40 @@ def compute_lead_score(
     }
 
 
+# A lead past these stages is handled by a salesperson: the chat must not move it back.
+_AUTOMATIC_STAGES = {
+    LeadStatus.NEW,
+    LeadStatus.CONTACTED,
+    LeadStatus.QUALIFYING,
+    LeadStatus.QUALIFIED,
+}
+
+
+def advance_status(lead: Lead, thresholds: ScoringThresholds) -> None:
+    """Move an early-stage lead along the pipeline according to its score."""
+    if lead.status not in _AUTOMATIC_STAGES:
+        return
+    score = int(lead.score or 0)
+    if score >= thresholds.auto_qualify_at:
+        lead.status = LeadStatus.QUALIFIED
+    elif score >= thresholds.warm_threshold:
+        lead.status = LeadStatus.QUALIFYING
+    elif lead.status == LeadStatus.NEW:
+        lead.status = LeadStatus.CONTACTED
+
+
 def parse_budget_range(label: str) -> dict[str, float]:
     if "More than $10,000" in label:
         return {"budget_min": 10000, "budget_max": 25000, "estimated_value": 15000}
-    if "Less than" in label:
+    if "Less than $1,000" in label:
         return {"budget_min": 0, "budget_max": 1000, "estimated_value": 800}
-    if "$5,000" in label:
+    # A range is recognised by its lower bound: "$1,000 – $3,000" also contains "$3,000"
+    lower_bound = label.strip()
+    if lower_bound.startswith("$5,000"):
         return {"budget_min": 5000, "budget_max": 10000, "estimated_value": 7500}
-    if "$3,000" in label:
+    if lower_bound.startswith("$3,000"):
         return {"budget_min": 3000, "budget_max": 5000, "estimated_value": 4000}
-    if "$1,000" in label:
+    if lower_bound.startswith("$1,000"):
         return {"budget_min": 1000, "budget_max": 3000, "estimated_value": 2000}
     return {}
 

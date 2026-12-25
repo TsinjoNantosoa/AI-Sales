@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from collections.abc import Collection
+from datetime import datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ActivityType, LeadStatus
@@ -45,6 +46,53 @@ class FollowUpService:
         )
         return len(list(result.scalars().all()))
 
+    async def due_leads(
+        self,
+        now: datetime,
+        *,
+        max_attempts: int,
+        skip: Collection[str] = DEFAULT_SKIP_STATUSES,
+        limit: int = 100,
+    ) -> list[Lead]:
+        """Leads to follow up now, most overdue first.
+
+        Every condition is in the query: leads that are not due, or that have had all
+        their attempts, must not use up ``limit`` and hide the ones that are waiting.
+        """
+        attempts = (
+            select(func.count(EmailLog.id))
+            .where(EmailLog.lead_id == Lead.id, EmailLog.template_slug == "follow_up")
+            .correlate(Lead)
+            .scalar_subquery()
+        )
+        silent_since = func.coalesce(Lead.last_interaction_at, Lead.created_at)
+        silent_too_long = or_(
+            *(
+                and_(
+                    attempts >= index if index == len(FOLLOW_UP_INTERVALS) - 1 else attempts == index,
+                    silent_since <= now - delay,
+                )
+                for index, delay in enumerate(FOLLOW_UP_INTERVALS)
+            )
+        )
+        q = (
+            select(Lead)
+            .where(
+                Lead.deleted_at.is_(None),
+                Lead.archived_at.is_(None),
+                Lead.status.notin_(list(skip)),
+                attempts < max_attempts,
+                # A date set in the CRM wins; otherwise the lead has been silent long enough
+                or_(
+                    Lead.next_follow_up_at <= now,
+                    and_(Lead.next_follow_up_at.is_(None), silent_too_long),
+                ),
+            )
+            .order_by(func.coalesce(Lead.next_follow_up_at, silent_since).asc())
+            .limit(limit)
+        )
+        return list((await self.db.execute(q)).scalars().all())
+
     async def process(
         self,
         *,
@@ -59,25 +107,7 @@ class FollowUpService:
         max_attempts = int(follow_cfg.get("max_attempts") or 3)
         skip = skip_statuses or DEFAULT_SKIP_STATUSES
         now = utcnow()
-        first_delay = FOLLOW_UP_INTERVALS[0]
-
-        q = (
-            select(Lead)
-            .where(
-                Lead.deleted_at.is_(None),
-                Lead.archived_at.is_(None),
-                Lead.status.notin_(list(skip)),
-                or_(
-                    Lead.next_follow_up_at <= now,
-                    Lead.last_interaction_at.is_(None),
-                    Lead.last_interaction_at <= now - first_delay,
-                ),
-            )
-            .order_by(Lead.next_follow_up_at.asc().nullsfirst())
-            .limit(limit)
-        )
-        result = await self.db.execute(q)
-        leads = list(result.scalars().all())
+        leads = await self.due_leads(now, max_attempts=max_attempts, skip=skip, limit=limit)
 
         processed = 0
         email = EmailService(self.db)
@@ -87,16 +117,6 @@ class FollowUpService:
 
         for lead in leads:
             count = await self._follow_up_count(lead.id)
-            if count >= max_attempts:
-                continue
-
-            explicitly_due = bool(lead.next_follow_up_at and lead.next_follow_up_at <= now)
-            if not explicitly_due:
-                interval = FOLLOW_UP_INTERVALS[min(count, len(FOLLOW_UP_INTERVALS) - 1)]
-                reference = lead.last_interaction_at or lead.created_at
-                if reference and reference > now - interval:
-                    continue
-
             await email.send(
                 to=lead.email,
                 subject=subject,

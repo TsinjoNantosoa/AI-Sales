@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.agents.graph import run_agent
+from app.agents.result import AgentRunResult
+from app.core.config import get_settings
 from app.core.enums import (
     ActivityType,
     AppointmentStatus,
     ConversationChannel,
     ConversationStatus,
     LeadStatus,
+    LeadTemperature,
     MessageSender,
     NotificationCategory,
+    Priority,
+    TaskStatus,
 )
 from app.core.exceptions import (
     AuthenticationError,
@@ -34,17 +40,21 @@ from app.core.public_tokens import (
 from app.models.appointment import Appointment
 from app.models.conversation import Conversation, Message
 from app.models.lead import Lead
+from app.models.task import Task
 from app.models.user import User
 from app.schemas.common import AppointmentOut
 from app.schemas.lead import LeadCreate, LeadOut
 from app.schemas.public import (
     PublicAppointmentCreate,
+    PublicBookingInfo,
+    PublicConversationOut,
     PublicLeadCreateResponse,
     PublicMessageResponse,
     QualificationInfo,
 )
 from app.services.activity import create_activity
-from app.services.appointment import BUSINESS_SLOTS, AppointmentService
+from app.services.appointment import AppointmentService, _zone
+from app.services.automation_hooks import emit_post_qualification_events
 from app.services.conversation import ConversationService
 from app.services.lead import LeadService
 from app.services.mappers import (
@@ -54,8 +64,23 @@ from app.services.mappers import (
     message_to_out,
 )
 from app.services.notification import create_notification
+from app.services.qualification_flow import (
+    BOOK_REPLY,
+    CLOSING_REPLIES,
+    HOT_MESSAGE,
+    QUESTIONS,
+    closing_message,
+    opening_message,
+    question_at,
+    side_request,
+    suggested_replies,
+)
 from app.services.scoring import compute_lead_score
-from app.services.scoring_thresholds import ScoringThresholds, default_scoring_thresholds
+from app.services.scoring_thresholds import (
+    ScoringThresholds,
+    default_scoring_thresholds,
+    get_scoring_thresholds,
+)
 from app.services.settings import SettingsService
 from app.utils import utcnow
 
@@ -69,25 +94,12 @@ QUALIFICATION_FIELDS = (
     "decision_authority",
 )
 
-ASSISTANT_PROMPTS = {
-    0: "Hi! Thanks for reaching out. What service are you most interested in?",
-    1: "Great. Could you briefly describe what you need help with?",
-    2: "Got it. What's your approximate budget range?",
-    3: "Thanks. What's your ideal timeline to get started?",
-    4: "Almost done — are you the decision maker for this project?",
-    5: "Perfect, you're well qualified. Would you like to book a meeting with our team?",
-}
-
-
-def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError:
-        return ZoneInfo("UTC")
-
-
 def _qualification_info(
-    lead: Lead, thresholds: ScoringThresholds | None = None
+    lead: Lead,
+    thresholds: ScoringThresholds | None = None,
+    *,
+    next_step: int = 0,
+    quick_replies: tuple[str, ...] = (),
 ) -> QualificationInfo:
     t = thresholds or default_scoring_thresholds()
     missing: list[str] = []
@@ -105,28 +117,32 @@ def _qualification_info(
 
     filled = len(QUALIFICATION_FIELDS) - len(missing)
     progress = round(filled / len(QUALIFICATION_FIELDS), 2)
-    score_data = compute_lead_score(lead)
+    score_data = compute_lead_score(lead, t)
+    score = int(lead.score or score_data["total"])
     recommended = score_data.get("recommended_action") or "Nurture"
-    if progress >= 1.0 and int(lead.score or score_data["total"]) >= t.hot_threshold:
+    if progress >= 1.0 and score >= t.hot_threshold:
         recommended = "Book meeting"
     elif progress >= 0.6:
         recommended = "Continue qualification"
     return QualificationInfo(
-        score=int(lead.score or score_data["total"]),
+        score=score,
         temperature=str(lead.temperature or score_data["temperature"]),
         progress=progress,
         missing_fields=missing,
         recommended_action=recommended,
+        next_step=next_step,
+        completed=next_step >= len(QUESTIONS),
+        quick_replies=list(quick_replies),
     )
 
 
-def _infer_step(lead: Lead) -> int:
-    info = _qualification_info(lead)
-    return min(len(QUALIFICATION_FIELDS), len(QUALIFICATION_FIELDS) - len(info.missing_fields))
-
-
-def _assistant_reply_for_step(step: int) -> str:
-    return ASSISTANT_PROMPTS.get(step, ASSISTANT_PROMPTS[5])
+def _chat_state(conv: Conversation) -> tuple[int, tuple[str, ...]]:
+    """Question currently asked and its suggested answers, as saved with the last AI message."""
+    for message in reversed(conv.messages or []):
+        meta = message.metadata_json or {}
+        if message.sender_type == MessageSender.AI and "step" in meta:
+            return int(meta["step"]), tuple(meta.get("quickReplies") or ())
+    return 0, QUESTIONS[0].quick_replies
 
 
 class PublicFlowService:
@@ -185,6 +201,17 @@ class PublicFlowService:
                 details={"field": "consent_given"},
             )
 
+        # Score, temperature, status, priority and owner are decided by the CRM, never by
+        # the visitor: anything sent for them on this open endpoint is ignored.
+        data = data.model_copy(
+            update={
+                "score": None,
+                "temperature": None,
+                "status": LeadStatus.NEW,
+                "priority": Priority.MEDIUM,
+                "assigned_user_id": None,
+            }
+        )
         lead_out = await self.leads.create_lead(data, user=None, public=True)
         lead = await self._get_lead(uuid.UUID(lead_out.id))
 
@@ -218,10 +245,11 @@ class PublicFlowService:
         # Welcome assistant message
         welcome = Message(
             conversation_id=conv.id,
-            content=_assistant_reply_for_step(0),
+            content=opening_message(lead),
             sender_type=MessageSender.AI,
             sender_name="Ava",
             read=False,
+            metadata_json={"step": 0, "quickReplies": list(QUESTIONS[0].quick_replies)},
         )
         self.db.add(welcome)
 
@@ -245,16 +273,22 @@ class PublicFlowService:
         lead = await self._get_lead(uuid.UUID(str(payload["lead_id"])))
         return lead_to_out(lead)
 
-    async def get_or_create_conversation(self, token: str, lead_id: str) -> dict:
+    async def get_or_create_conversation(
+        self, token: str, lead_id: str
+    ) -> PublicConversationOut:
         payload = self.validate_token(token, lead_id=lead_id, permission=PUBLIC_CHAT)
         conv = await self._get_conversation(uuid.UUID(str(payload["conversation_id"])))
         lead = await self._get_lead(uuid.UUID(str(payload["lead_id"])))
         if str(conv.lead_id) != str(lead.id):
             raise AuthenticationError("Public token conversation/lead mismatch")
-        return {
-            "conversation": conversation_to_out(conv, lead=lead),
-            "conversation_id": str(conv.id),
-        }
+        step, quick_replies = _chat_state(conv)
+        thresholds = await get_scoring_thresholds(self.db)
+        return PublicConversationOut(
+            **conversation_to_out(conv, lead=lead).model_dump(),
+            qualification=_qualification_info(
+                lead, thresholds, next_step=step, quick_replies=quick_replies
+            ),
+        )
 
     async def send_public_message(
         self,
@@ -262,93 +296,14 @@ class PublicFlowService:
         conversation_id: uuid.UUID,
         content: str,
     ) -> PublicMessageResponse:
-        from app.agents.graph import run_agent
-        from app.core.config import get_settings
-
+        """Free message: it answers the question currently asked in this conversation."""
         payload = self.validate_token(
             token, conversation_id=conversation_id, permission=PUBLIC_CHAT
         )
         conv = await self._get_conversation(conversation_id)
         lead = await self._get_lead(uuid.UUID(str(payload["lead_id"])))
-        if conv.lead_id != lead.id:
-            raise AuthenticationError("Public token does not match conversation")
-
-        settings = get_settings()
-        step = min(_infer_step(lead) + 1, 5)
-
-        self.db.add(
-            Message(
-                conversation_id=conv.id,
-                content=content,
-                sender_type=MessageSender.USER,
-                read=True,
-            )
-        )
-
-        if settings.ai_mock_mode or not settings.openai_api_key:
-            await self.conversations.qualify(
-                conversation_id, lead.id, step=step, answer=content
-            )
-            lead = await self._get_lead(lead.id)
-            reply_text = _assistant_reply_for_step(step)
-            assistant = Message(
-                conversation_id=conv.id,
-                content=reply_text,
-                sender_type=MessageSender.AI,
-                sender_name="Ava",
-                read=False,
-                llm_model="deterministic",
-                metadata_json={"fallbackUsed": False, "step": step},
-            )
-            self.db.add(assistant)
-        else:
-            prev_score = int(lead.score or 0)
-            prev_temp = str(lead.temperature or "COLD")
-            result = await run_agent(
-                self.db, conversation=conv, lead=lead, user_message=content
-            )
-            assistant = Message(
-                conversation_id=conv.id,
-                content=result.reply,
-                sender_type=MessageSender.AI,
-                sender_name="Ava",
-                intent=result.intent,
-                read=False,
-                llm_model=result.model,
-                prompt_tokens=result.input_tokens,
-                completion_tokens=result.output_tokens,
-                total_tokens=result.total_tokens,
-                metadata_json=result.message_metadata(),
-            )
-            self.db.add(assistant)
-            conv.updated_at = utcnow()
-            lead.last_interaction_at = utcnow()
-            await self.db.flush()
-            lead = await self._get_lead(lead.id)
-            from app.services.automation_hooks import emit_post_qualification_events
-
-            await emit_post_qualification_events(
-                self.db,
-                lead=lead,
-                conversation_id=conv.id,
-                result=result,
-                previous_score=prev_score,
-                previous_temperature=prev_temp,
-                trace_id=result.trace_id,
-            )
-
-        conv.updated_at = utcnow()
-        lead.last_interaction_at = utcnow()
-        await self.db.flush()
-
-        conv = await self._get_conversation(conversation_id)
-        lead = await self._get_lead(lead.id)
-        return PublicMessageResponse(
-            conversation=conversation_to_out(conv, lead=lead),
-            assistant_message=message_to_out(assistant),
-            lead=lead_to_out(lead),
-            qualification=_qualification_info(lead),
-        )
+        step, _ = _chat_state(conv)
+        return await self._handle_turn(conv, lead, content=content, step=step)
 
     async def qualify_public(
         self,
@@ -358,142 +313,232 @@ class PublicFlowService:
         answer: str,
         lead_id: str | None = None,
     ) -> PublicMessageResponse:
-        from app.agents.graph import run_agent
-        from app.core.config import get_settings
-
+        """Answer to question ``step`` of the guided flow (0 = opening question)."""
         payload = self.validate_token(
             token, conversation_id=conversation_id, permission=PUBLIC_CHAT
         )
         resolved_lead_id = uuid.UUID(lead_id) if lead_id else uuid.UUID(str(payload["lead_id"]))
         self.validate_token(token, lead_id=resolved_lead_id)
-
-        settings = get_settings()
         conv = await self._get_conversation(conversation_id)
         lead = await self._get_lead(resolved_lead_id)
+        return await self._handle_turn(conv, lead, content=answer, step=step)
+
+    async def _handle_turn(
+        self, conv: Conversation, lead: Lead, *, content: str, step: int
+    ) -> PublicMessageResponse:
+        """One visitor message in, one assistant message out, both saved once."""
         if conv.lead_id != lead.id:
             raise AuthenticationError("Public token does not match conversation")
 
-        # Always persist the user answer message
+        settings = get_settings()
         self.db.add(
             Message(
-                conversation_id=conversation_id,
-                content=answer,
+                conversation_id=conv.id,
+                content=content,
                 sender_type=MessageSender.USER,
                 read=True,
             )
         )
+        await self.db.flush()
 
-        if settings.ai_mock_mode or not settings.openai_api_key:
-            # Deterministic public qualification path (stable mock UI flow)
-            await self.conversations.qualify(
-                conversation_id, resolved_lead_id, step=step, answer=answer
+        quick_replies: tuple[str, ...]
+        if conv.status == ConversationStatus.HUMAN_HANDOFF:
+            # A person has taken over: the assistant passes the message on and stays out
+            result = AgentRunResult(
+                reply=(
+                    "Your message has been passed on to our team. "
+                    "A specialist will answer you here or by email."
+                ),
+                intent="handoff",
+                model="deterministic",
             )
-            lead = await self._get_lead(resolved_lead_id)
-            reply_text = _assistant_reply_for_step(min(step, 5))
-            assistant = Message(
-                conversation_id=conversation_id,
-                content=reply_text,
-                sender_type=MessageSender.AI,
-                sender_name="Ava",
-                read=False,
-                llm_model="deterministic",
-                metadata_json={"fallbackUsed": False, "step": step},
-            )
-            self.db.add(assistant)
-            await self.db.flush()
+            next_step, quick_replies = step, ()
+        elif settings.ai_enabled and not settings.ai_mock_mode and settings.openai_api_key:
+            result = await self._run_agent(conv, lead, content)
+            missing = _qualification_info(lead).missing_fields
+            next_step = step if missing else len(QUESTIONS)
+            quick_replies = () if result.requires_human else suggested_replies(missing)
         else:
-            prev_score = int(lead.score or 0)
-            prev_temp = str(lead.temperature or "COLD")
-            result = await run_agent(
-                self.db, conversation=conv, lead=lead, user_message=answer
-            )
-            assistant = Message(
-                conversation_id=conversation_id,
-                content=result.reply,
-                sender_type=MessageSender.AI,
-                sender_name="Ava",
-                intent=result.intent,
-                read=False,
-                llm_model=result.model,
-                prompt_tokens=result.input_tokens,
-                completion_tokens=result.output_tokens,
-                total_tokens=result.total_tokens,
-                metadata_json=result.message_metadata(),
-            )
-            self.db.add(assistant)
-            await self.db.flush()
-            lead = await self._get_lead(resolved_lead_id)
-            from app.services.automation_hooks import emit_post_qualification_events
+            result, next_step, quick_replies = await self._guided_turn(conv, lead, content, step)
 
-            await emit_post_qualification_events(
-                self.db,
-                lead=lead,
-                conversation_id=conv.id,
-                result=result,
-                previous_score=prev_score,
-                previous_temperature=prev_temp,
-                trace_id=result.trace_id,
-            )
+        assistant = Message(
+            conversation_id=conv.id,
+            content=result.reply,
+            sender_type=MessageSender.AI,
+            sender_name="Ava",
+            intent=result.intent,
+            read=False,
+            llm_model=result.model,
+            prompt_tokens=result.input_tokens,
+            completion_tokens=result.output_tokens,
+            total_tokens=result.total_tokens,
+            metadata_json={
+                **result.message_metadata(),
+                "step": next_step,
+                "quickReplies": list(quick_replies),
+            },
+        )
+        self.db.add(assistant)
+        conv.updated_at = utcnow()
+        lead.last_interaction_at = utcnow()
+        await self.db.flush()
 
-        conv = await self._get_conversation(conversation_id)
-        lead = await self._get_lead(resolved_lead_id)
+        conv = await self._get_conversation(conv.id)
+        await self.db.refresh(conv, attribute_names=["messages"])
+        lead = await self._get_lead(lead.id)
+        thresholds = await get_scoring_thresholds(self.db)
         return PublicMessageResponse(
             conversation=conversation_to_out(conv, lead=lead),
             assistant_message=message_to_out(assistant),
             lead=lead_to_out(lead),
-            qualification=_qualification_info(lead),
+            qualification=_qualification_info(
+                lead, thresholds, next_step=next_step, quick_replies=quick_replies
+            ),
         )
 
-    async def get_public_slots(
-        self,
-        token: str,
-        date: str,
-        user_id: str | None = None,
-    ) -> list[str]:
+    async def _run_agent(self, conv: Conversation, lead: Lead, content: str) -> AgentRunResult:
+        """LangGraph agent (OpenAI, or its rules when the model is off) + automation events."""
+        previous_score = int(lead.score or 0)
+        previous_temperature = str(lead.temperature or "COLD")
+        result = await run_agent(self.db, conversation=conv, lead=lead, user_message=content)
+        await self.db.flush()
+        await emit_post_qualification_events(
+            self.db,
+            lead=lead,
+            conversation_id=conv.id,
+            result=result,
+            previous_score=previous_score,
+            previous_temperature=previous_temperature,
+            trace_id=result.trace_id,
+        )
+        return result
+
+    async def _guided_turn(
+        self, conv: Conversation, lead: Lead, content: str, step: int
+    ) -> tuple[AgentRunResult, int, tuple[str, ...]]:
+        """Guided qualification without a language model."""
+        question = question_at(step)
+        request = side_request(step, content)
+        if request:
+            result = await self._run_agent(conv, lead, content)
+            if result.requires_human:
+                return result, step, ()
+            if request == "book_meeting":
+                result.reply = "With pleasure — pick the time that suits you best."
+                return result, step, (BOOK_REPLY,)
+            if question:
+                result.reply = f"{result.reply}\n\n{question.message}"
+                return result, step, question.quick_replies
+            return result, step, CLOSING_REPLIES
+
+        if question is None:
+            return await self._after_qualification(lead, content), step, (BOOK_REPLY,)
+
+        was_hot = lead.temperature == LeadTemperature.HOT
+        outcome = await self.conversations.qualify(
+            conv.id, lead.id, step=step, answer=content, record_message=False
+        )
+        following = question_at(step + 1)
+        if following is None:
+            reply = closing_message(lead, score=outcome.score, temperature=outcome.temperature)
+            return (
+                AgentRunResult(reply=reply, intent="qualification", model="deterministic"),
+                len(QUESTIONS),
+                CLOSING_REPLIES,
+            )
+        reply, quick_replies = following.message, following.quick_replies
+        if outcome.temperature == LeadTemperature.HOT:
+            # Booking opens at once, and the salesperson still gets the remaining answers
+            quick_replies = (*quick_replies, BOOK_REPLY)
+            if not was_hot:
+                reply = f"{HOT_MESSAGE}\n\n{reply}"
+        return (
+            AgentRunResult(reply=reply, intent="qualification", model="deterministic"),
+            step + 1,
+            quick_replies,
+        )
+
+    async def _after_qualification(self, lead: Lead, content: str) -> AgentRunResult:
+        """Answers to "book / more info / not now", once every question has been asked."""
+        lower = content.lower()
+        if "info" in lower:
+            title = f"Send information to {lead.first_name} {lead.last_name}"
+            pending = await self.db.execute(
+                select(Task.id)
+                .where(Task.lead_id == lead.id, Task.title == title)
+                .where(Task.status.notin_([TaskStatus.COMPLETED, TaskStatus.CANCELLED]))
+                .limit(1)
+            )
+            if pending.scalar_one_or_none() is None:
+                self.db.add(
+                    Task(
+                        title=title,
+                        description=f"Requested in the chat — {lead.service_interest or 'project'}",
+                        lead_id=lead.id,
+                        lead_name=f"{lead.first_name} {lead.last_name}",
+                        assigned_user_id=lead.assigned_user_id,
+                        priority=Priority.HIGH,
+                        status=TaskStatus.TODO,
+                        due_at=utcnow() + timedelta(days=1),
+                    )
+                )
+            reply = f"Of course. Our team will send the details to {lead.email}."
+        elif re.search(r"\b(not|no|later|non|plus tard)\b", lower):
+            reply = (
+                "No problem. Your answers are saved, "
+                "and you can book a call whenever you are ready."
+            )
+        else:
+            reply = "Thank you, I've added that to your file. Would you like to book a call?"
+        return AgentRunResult(reply=reply, intent="qualification", model="deterministic")
+
+    async def _availability(self) -> dict:
+        return (await SettingsService(self.db)._load_merged()).get("availability") or {}
+
+    async def _salesperson(self, lead: Lead) -> User:
+        """Owner of the lead: a visitor never chooses whose calendar is used."""
+        if lead.assigned_user_id is None:
+            await self.leads.assignment.auto_assign(lead)
+        if lead.assigned_user_id is not None:
+            result = await self.db.execute(select(User).where(User.id == lead.assigned_user_id))
+            user = result.scalar_one_or_none()
+            if user is not None:
+                return user
+        raise ValidationAppError("No salesperson available for booking")
+
+    async def get_booking_info(self, token: str) -> PublicBookingInfo:
         payload = self.validate_token(token, permission=PUBLIC_BOOKING)
         lead = await self._get_lead(uuid.UUID(str(payload["lead_id"])))
+        user = await self._salesperson(lead)
+        return PublicBookingInfo(
+            salesperson_name=f"{user.first_name} {user.last_name}",
+            salesperson_role=str(user.role).replace("_", " ").capitalize(),
+            timezone=(await self._availability()).get("timezone") or "UTC",
+        )
 
-        assignee = user_id or (str(lead.assigned_user_id) if lead.assigned_user_id else None)
-        if not assignee:
-            raise ValidationAppError("No salesperson available for slots")
+    async def get_public_slots(self, token: str, date: str, duration: int = 30) -> list[str]:
+        payload = self.validate_token(token, permission=PUBLIC_BOOKING)
+        lead = await self._get_lead(uuid.UUID(str(payload["lead_id"])))
+        user = await self._salesperson(lead)
 
-        settings_data = await SettingsService(self.db)._load_merged()
-        availability = settings_data.get("availability") or {}
-        tz_name = availability.get("timezone") or "UTC"
-        zone = _zone(tz_name)
-
-        # Day-of-week filter from AppSetting
+        availability = await self._availability()
         try:
-            day_dt = datetime.fromisoformat(f"{date}T12:00:00").replace(tzinfo=zone)
+            weekday = datetime.fromisoformat(date).strftime("%A")
         except ValueError as exc:
             raise ValidationAppError("Invalid date format, expected YYYY-MM-DD") from exc
-        weekday_name = day_dt.strftime("%A")
         days = availability.get("days") or []
-        day_cfg = next((d for d in days if d.get("day") == weekday_name), None)
-        if day_cfg is not None and not day_cfg.get("enabled", True):
+        day: dict = next((d for d in days if d.get("day") == weekday), {})
+        if not day.get("enabled", True):
             return []
 
-        start_hhmm = (day_cfg or {}).get("start", "09:00")
-        end_hhmm = (day_cfg or {}).get("end", "18:00")
-
-        candidate_slots = [
-            s for s in BUSINESS_SLOTS if start_hhmm <= s < end_hhmm
-        ]
-
-        uid = uuid.UUID(assignee)
-        result = await self.db.execute(
-            select(Appointment).where(
-                Appointment.assigned_user_id == uid,
-                Appointment.status != AppointmentStatus.CANCELLED,
-            )
+        return await self.appointments.free_slots(
+            user.id,
+            date,
+            _zone(availability.get("timezone") or "UTC"),
+            duration=duration,
+            start_hhmm=day.get("start", "09:00"),
+            end_hhmm=day.get("end", "18:00"),
         )
-        taken: set[str] = set()
-        for appt in result.scalars().all():
-            local_start = appt.start_at.astimezone(zone)
-            if local_start.date().isoformat() == date:
-                taken.add(local_start.strftime("%H:%M"))
-
-        return [s for s in candidate_slots if s not in taken]
 
     async def create_public_appointment(
         self,
@@ -516,28 +561,16 @@ class PublicFlowService:
                 return appointment_to_out(row)
 
         lead = await self._get_lead(token_lead_id)
-        assigned = (data.assigned_user_id or "").strip() or None
-        if not assigned and lead.assigned_user_id:
-            assigned = str(lead.assigned_user_id)
-        if not assigned:
-            from app.services.assignment import LeadAssignmentService
+        user = await self._salesperson(lead)
+        assigned_uuid = user.id
+        salesperson = f"{user.first_name} {user.last_name}"
 
-            await LeadAssignmentService(self.db).auto_assign(lead)
-            assigned = str(lead.assigned_user_id) if lead.assigned_user_id else None
-        if not assigned:
-            raise ValidationAppError("No salesperson assigned for booking")
-
-        start = self.appointments._parse_start(data.date, data.time, data.timezone)
+        timezone = data.timezone or (await self._availability()).get("timezone") or "UTC"
+        start = self.appointments._parse_start(data.date, data.time, timezone)
+        if start <= utcnow():
+            raise ValidationAppError("This time has already passed", details={"field": "time"})
         end = start + timedelta(minutes=data.duration)
-        assigned_uuid = uuid.UUID(assigned)
         await self.appointments._check_conflict(assigned_uuid, start, end)
-
-        salesperson = data.salesperson_name
-        if not salesperson:
-            ures = await self.db.execute(select(User).where(User.id == assigned_uuid))
-            u = ures.scalar_one_or_none()
-            if u:
-                salesperson = f"{u.first_name} {u.last_name}"
 
         meeting_url = data.meeting_link
         if data.google_meet and not meeting_url:
@@ -549,11 +582,11 @@ class PublicFlowService:
             title=data.type or "Discovery Call",
             start_at=start,
             end_at=end,
-            timezone=data.timezone or "UTC",
+            timezone=timezone,
             duration_minutes=data.duration,
             meeting_type=data.type,
             meeting_url=meeting_url,
-            status=data.status or AppointmentStatus.CONFIRMED,
+            status=AppointmentStatus.CONFIRMED,
             notes=data.notes,
             google_meet=data.google_meet,
             idempotency_key=idempotency_key,

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.core.enums import ConversationChannel, ConversationStatus, MessageSender
+from app.utils import utcnow
 
 
 class Conversation(Base):
@@ -68,7 +69,12 @@ class Message(Base):
     total_tokens: Mapped[int | None] = mapped_column(Integer)
     estimated_cost: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        # utcnow, not only now(): two messages saved in one transaction must keep their order
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+        index=True,
     )
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.dependencies.auth import CurrentUser
-from app.core.enums import ActivityType, LeadStatus, NotificationCategory
+from app.core.enums import ActivityType, LeadStatus
 from app.core.exceptions import DuplicateLeadError, NotFoundError
 from app.core.permissions import (
     can_access_all_leads,
@@ -32,8 +32,8 @@ from app.schemas.lead import (
 from app.services.activity import create_activity
 from app.services.assignment import LeadAssignmentService
 from app.services.audit import write_audit
+from app.services.hot_lead import announce_hot_lead
 from app.services.mappers import lead_to_out, note_to_out
-from app.services.notification import create_notification
 from app.services.scoring import LeadScoringService
 from app.utils import normalize_email, normalize_phone, to_iso, utcnow
 
@@ -225,6 +225,7 @@ class LeadService:
         from app.services.automation_events import AutomationEventService
 
         await AutomationEventService(self.db).emit_lead_created(lead.id)
+        await announce_hot_lead(self.db, lead, previous_temperature=None)
         return lead_to_out(lead)
 
     async def update_lead(self, lead_id: uuid.UUID, data: LeadUpdate, user: CurrentUser) -> LeadOut:
@@ -340,7 +341,7 @@ class LeadService:
             user_id=user.id,
             lead_assigned_user_id=str(lead.assigned_user_id) if lead.assigned_user_id else None,
         )
-        was_hot = lead.temperature == "HOT"
+        previous_temperature = lead.temperature
         lead, data = await self.scoring.score_and_persist(
             lead,
             user_id=user.uuid,
@@ -356,16 +357,7 @@ class LeadService:
             user_id=user.id,
             user_name=user.full_name,
         )
-        if not was_hot and data["temperature"] == "HOT" and lead.assigned_user_id:
-            await create_notification(
-                self.db,
-                user_id=lead.assigned_user_id,
-                title="Hot lead detected",
-                message=f"{lead.first_name} {lead.last_name} reached score {data['total']}",
-                category=NotificationCategory.LEADS,
-                related_id=str(lead.id),
-                related_type="lead",
-            )
+        await announce_hot_lead(self.db, lead, previous_temperature=previous_temperature)
         await self.db.flush()
         return lead_to_out(lead)
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.intents import parse_timeline
 from app.models.lead import Lead
 from app.services.assignment import LeadAssignmentService
-from app.services.scoring import LeadScoringService
+from app.services.scoring import LeadScoringService, advance_status
+from app.services.scoring_thresholds import get_scoring_thresholds
 
 ALLOWED_LEAD_FIELDS = frozenset(
     {
@@ -39,6 +42,9 @@ FIELD_ALIASES = {
 
 
 def _normalize_timeline(value: str) -> str:
+    parsed = parse_timeline(value)
+    if parsed:
+        return parsed
     text = value.lower()
     if any(x in text for x in ("immediate", "asap", "immédiat", "tout de suite")):
         return "Immediately"
@@ -53,8 +59,6 @@ def _normalize_timeline(value: str) -> str:
 
 
 def _normalize_company_size(value: str) -> str:
-    import re
-
     m = re.search(r"(\d{1,4})", value)
     if not m:
         return value
@@ -76,9 +80,9 @@ def _normalize_service_interest(value: str) -> str:
         return "CRM Automation"
     if "n8n" in text or "workflow" in text:
         return "n8n Workflow Development"
-    if "rag" in text:
+    if re.search(r"\brag\b", text):
         return "RAG / Knowledge Base"
-    if any(x in text for x in ("ai", "automat", "lead", "prospect")):
+    if re.search(r"\b(ai|ia)\b|automat|\bleads?\b|prospect", text):
         return "AI Automation"
     return value
 
@@ -121,8 +125,11 @@ async def tool_update_lead_fields(
 
 async def tool_rescore_lead(db: AsyncSession, lead: Lead) -> Lead:
     """LeadScoringService is the only source of truth for score/temperature."""
-    scoring = LeadScoringService(db)
-    lead, _ = await scoring.score_and_persist(lead, reason="AI agent update", calculated_by="ai")
+    thresholds = await get_scoring_thresholds(db)
+    lead, _ = await LeadScoringService(db).score_and_persist(
+        lead, reason="AI agent update", calculated_by="ai", thresholds=thresholds
+    )
+    advance_status(lead, thresholds)
     return lead
 
 

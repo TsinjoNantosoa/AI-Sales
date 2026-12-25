@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import CurrentUser, get_current_user
@@ -68,5 +68,9 @@ async def calendar_slots(
     userId: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    timezone: str = "UTC",
+    duration: Annotated[int, Query(ge=5, le=480)] = 30,
 ) -> list[str]:
-    return await AppointmentService(db).available_slots(date, userId)
+    return await AppointmentService(db).available_slots(
+        date, userId, timezone=timezone, duration=duration
+    )

@@ -250,11 +250,14 @@ async def call_openai(state: AgentGraphState) -> dict[str, Any]:
 async def apply_extracted_fields(state: AgentGraphState) -> dict[str, Any]:
     if state.get("blocked"):
         return {"fields_applied": False, "phase": "apply"}
-    extracted = state.get("extracted_fields") or {}
+    lead: Lead = state["lead"]
+    extracted = dict(state.get("extracted_fields") or {})
+    if state.get("model") == "deterministic" and lead.need_description:
+        # The rules can only copy the raw message: keep the description already given
+        extracted.pop("need_description", None)
     if not extracted:
         return {"fields_applied": False, "phase": "apply"}
     db: AsyncSession = state["db"]
-    lead: Lead = state["lead"]
     # Never allow score/temperature/status through tools (already filtered)
     await tool_update_lead_fields(db, lead, extracted)
     known, missing = compute_known_and_missing(lead)

@@ -8,14 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.agents.memory import compute_known_and_missing, maybe_update_conversation_summary
+from app.agents.result import AgentRunResult
 from app.api.dependencies.auth import CurrentUser
 from app.core.enums import (
     ActivityType,
     ConversationChannel,
     ConversationStatus,
-    LeadStatus,
     MessageSender,
-    NotificationCategory,
 )
 from app.core.exceptions import NotFoundError
 from app.core.permissions import (
@@ -28,9 +28,11 @@ from app.models.conversation import Conversation, Message
 from app.models.lead import Lead
 from app.schemas.common import AiReplyResponse, ConversationOut, MessageOut, QualifyResponse
 from app.services.activity import create_activity
+from app.services.automation_hooks import emit_post_qualification_events
 from app.services.mappers import conversation_to_out, lead_to_out, message_to_out
-from app.services.notification import create_notification
-from app.services.scoring import LeadScoringService, parse_budget_range
+from app.services.qualification_flow import apply_answer
+from app.services.scoring import LeadScoringService, advance_status
+from app.services.scoring_thresholds import get_scoring_thresholds
 from app.utils import utcnow
 
 
@@ -172,7 +174,13 @@ class ConversationService:
         step: int,
         answer: str,
         user: CurrentUser | None = None,
+        *,
+        record_message: bool = True,
     ) -> QualifyResponse:
+        """Store the answer to question ``step`` (see qualification_flow) and rescore.
+
+        ``record_message=False`` when the caller has already saved the visitor's message.
+        """
         conv = await self._get_conversation(conv_id)
         lead = await self._get_lead(lead_id)
         if conv.lead_id != lead.id:
@@ -181,47 +189,19 @@ class ConversationService:
             ensure_permission(user.role, "conversations:write")
             await self._assert_access(conv, user)
 
-        self.db.add(
-            Message(
-                conversation_id=conv.id,
-                content=answer,
-                sender_type=MessageSender.USER,
-                read=True,
+        if record_message:
+            self.db.add(
+                Message(
+                    conversation_id=conv.id,
+                    content=answer,
+                    sender_type=MessageSender.USER,
+                    read=True,
+                )
             )
-        )
 
-        lower = answer.lower()
-        was_hot = lead.temperature == "HOT"
-
-        if step == 1:
-            if "lead" in lower:
-                lead.service_interest = "AI Automation"
-            elif "follow" in lower:
-                lead.service_interest = "CRM Automation"
-            elif "calendar" in lower:
-                lead.service_interest = "n8n Workflow Development"
-            elif "data" in lower:
-                lead.service_interest = "Custom Software Development"
-        if step == 3:
-            parsed = parse_budget_range(answer)
-            if parsed:
-                lead.budget_min = parsed.get("budget_min")
-                lead.budget_max = parsed.get("budget_max")
-                lead.estimated_value = parsed.get("estimated_value")
-            else:
-                lead.budget_max = 1000
-                lead.estimated_value = 800
-        if step == 4:
-            if "immediately" in lower:
-                lead.timeline = "Immediately"
-            elif "30" in lower:
-                lead.timeline = "Within 30 days"
-            else:
-                lead.timeline = "Within 3 months"
-        if step == 5:
-            lead.decision_authority = answer
-
-        from app.services.scoring_thresholds import get_scoring_thresholds
+        previous_score = int(lead.score or 0)
+        previous_temperature = str(lead.temperature or "COLD")
+        changes = apply_answer(lead, step, answer)
 
         thresholds = await get_scoring_thresholds(self.db)
         lead, score_data = await self.scoring.score_and_persist(
@@ -231,26 +211,9 @@ class ConversationService:
             thresholds=thresholds,
         )
         score = int(score_data["total"])
-        temperature = score_data["temperature"]
-        if score >= thresholds.auto_qualify_at:
-            lead.status = LeadStatus.QUALIFIED
-        elif score >= thresholds.warm_threshold:
-            lead.status = LeadStatus.QUALIFYING
-        elif lead.status == LeadStatus.NEW:
-            lead.status = LeadStatus.CONTACTED
+        temperature = str(score_data["temperature"])
+        advance_status(lead, thresholds)
         lead.last_interaction_at = utcnow()
-
-        became_hot = not was_hot and temperature == "HOT"
-        if became_hot and lead.assigned_user_id:
-            await create_notification(
-                self.db,
-                user_id=lead.assigned_user_id,
-                title="Hot lead detected",
-                message=f"{lead.first_name} {lead.last_name} reached score {score}",
-                category=NotificationCategory.LEADS,
-                related_id=str(lead.id),
-                related_type="lead",
-            )
 
         await create_activity(
             self.db,
@@ -259,16 +222,37 @@ class ConversationService:
             type=ActivityType.SCORED,
             description=f"AI qualification update (step {step}): score {score}, {temperature}",
         )
+        _, missing = compute_known_and_missing(lead)
+        maybe_update_conversation_summary(
+            conv, lead, message_count=len(conv.messages), missing_fields=missing, force=True
+        )
         conv.updated_at = utcnow()
         lead.updated_at = utcnow()
         await self.db.flush()
+
+        # Same events as the LangGraph path: hot lead alert + qualification update for n8n
+        await emit_post_qualification_events(
+            self.db,
+            lead=lead,
+            conversation_id=conv.id,
+            result=AgentRunResult(
+                reply="",
+                intent="qualification",
+                extracted_fields=changes,
+                missing_fields=missing,
+                recommended_action="CONTINUE_QUALIFICATION" if missing else "BOOK_MEETING",
+                model="deterministic",
+            ),
+            previous_score=previous_score,
+            previous_temperature=previous_temperature,
+        )
         await self.db.refresh(lead)
 
         return QualifyResponse(
             lead=lead_to_out(lead).model_dump(by_alias=True),
             score=score,
-            temperature=str(temperature),
-            became_hot=became_hot,
+            temperature=temperature,
+            became_hot=temperature == "HOT" and previous_temperature != "HOT",
         )
 
     async def ai_reply(
@@ -312,8 +296,6 @@ class ConversationService:
         self.db.add(msg)
         conv.updated_at = utcnow()
         await self.db.flush()
-
-        from app.services.automation_hooks import emit_post_qualification_events
 
         lead = await self._get_lead(conv.lead_id)
         await emit_post_qualification_events(

@@ -63,12 +63,23 @@ async def shutdown(ctx: dict) -> None:
 _settings = get_settings()
 
 
+def dispatch_schedule(poll_seconds: int) -> tuple[set[int] | None, set[int]]:
+    """N8N_DISPATCH_POLL_SECONDS as ARQ cron (minutes, seconds), from 5 s to 30 min."""
+    if poll_seconds < 60:
+        return None, set(range(0, 60, max(5, poll_seconds)))
+    return set(range(0, 60, min(30, poll_seconds // 60))), {0}
+
+
+_dispatch_minutes, _dispatch_seconds = dispatch_schedule(_settings.n8n_dispatch_poll_seconds)
+
+
 class WorkerSettings:
     functions = [follow_up_leads, dispatch_automation_events, sync_integrations]
     on_startup = startup
     on_shutdown = shutdown
     cron_jobs = [
         cron(follow_up_leads, hour={9, 14}, minute=0),
-        cron(dispatch_automation_events, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
+        # A hot lead alert must leave within seconds, not minutes
+        cron(dispatch_automation_events, minute=_dispatch_minutes, second=_dispatch_seconds),
     ]
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
