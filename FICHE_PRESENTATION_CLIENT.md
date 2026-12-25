@@ -60,7 +60,8 @@ C’est un **copilote** qui filtre, accélère et industrialise le tunnel de ven
 ## 4. Comment le score lead est calculé
 
 Le score va de **0 à 100**.  
-Il est recalculé à la création du lead, puis mis à jour pendant la conversation IA / qualification.
+Il est calculé à la création du lead, puis mis à jour pendant la conversation IA / qualification et quand un commercial complète la fiche.  
+Une question sans réponse (ou « je ne sais pas ») ne donne aucun point : un lead dont on ne sait presque rien reste **froid**, puis se réchauffe à mesure que les réponses arrivent.
 
 ### Température (Hot / Warm / Cold)
 

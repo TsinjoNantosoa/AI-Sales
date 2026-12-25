@@ -149,6 +149,8 @@ This separation makes scoring predictable, testable, auditable, and adjustable w
 | Company size | 12 | Tiered from the normalized company-size label |
 | Profile completeness | 15 | Additive completeness across identity, contact, need, and interest |
 
+A question without an answer gives no points, and "Not defined yet" or "I don't know" counts as no answer. A lead about whom little is known therefore stays COLD, then gets warmer as the answers arrive: in the form, in the conversation, or when a salesperson completes the lead in the CRM, which recalculates the score.
+
 Default thresholds are persisted in application settings and consumed by backend scoring:
 
 | Classification | Default range |
