@@ -212,6 +212,8 @@ Handoff is triggered when structured model output requests it, the detected inte
 
 FastAPI persists the handoff on the conversation, changes its status to `HUMAN_HANDOFF`, records an activity, and creates one deduplicated notification for the assigned sales representative. The CRM conversation view is the human continuation point.
 
+As soon as a salesperson replies from that view, the conversation is assigned to them (`ASSIGNED`): the visitor reads the reply, signed with the salesperson's name, in the same chat, and the assistant no longer answers in that conversation.
+
 ## Security and access control
 
 - Argon2 password hashing.
