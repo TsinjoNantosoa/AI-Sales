@@ -10,6 +10,7 @@ import {
 } from "@/mocks/mockRepository";
 import { computeLeadScore, temperatureFromScore } from "@/lib/score";
 import { STORAGE_KEYS } from "@/lib/constants";
+import type { Lead, LeadScoreBreakdown } from "@/types";
 
 describe("authService", () => {
   it("logs in with valid admin credentials", async () => {
@@ -82,6 +83,54 @@ describe("score", () => {
     });
     expect(breakdown.total).toBeGreaterThanOrEqual(70);
     expect(temperatureFromScore(breakdown.total)).toBe("HOT");
+  });
+
+  it("is the one shown for every demo lead", () => {
+    resetDatabase();
+    const { leads } = getDatabase();
+    const calculated = leads.map((lead) => {
+      const { total } = computeLeadScore(lead);
+      return `${lead.id} ${total} ${temperatureFromScore(total)}`;
+    });
+    expect(leads.map((lead) => `${lead.id} ${lead.score} ${lead.temperature}`)).toEqual(calculated);
+    expect(new Set(leads.map((lead) => lead.temperature))).toEqual(new Set(["HOT", "WARM", "COLD"]));
+  });
+
+  // Same table as backend/app/tests/test_scoring.py
+  it.each<[Partial<Lead>, keyof LeadScoreBreakdown, number]>([
+    [{}, "total", 0],
+    [{ budgetMin: 0, budgetMax: 0 }, "budgetFit", 0],
+    [{ budgetMin: 0, budgetMax: 1000 }, "budgetFit", 10],
+    [{ budgetMin: 1000, budgetMax: 2000 }, "budgetFit", 12],
+    [{ timeline: "Not defined yet" }, "urgency", 0],
+    [{ timeline: "More than 3 months" }, "urgency", 8],
+    [{ timeline: "Within 3 months" }, "urgency", 10],
+    [{ serviceInterest: "" }, "serviceFit", 0],
+    [{ serviceInterest: "Other" }, "serviceFit", 14],
+    [{ decisionAuthority: "No, I need approval" }, "decisionAuthority", 8],
+    [{ decisionAuthority: "With my partner" }, "decisionAuthority", 8],
+    [{ decisionAuthority: "I don't know, my boss decides" }, "decisionAuthority", 8],
+    [{ companySize: "1–10" }, "companySize", 8],
+  ])("gives points only to an answer: %j", (lead, factor, points) => {
+    expect(computeLeadScore(lead)[factor]).toBe(points);
+  });
+
+  it.each([
+    "Not defined yet",
+    "I don't know",
+    "I don’t know yet.",
+    "dont know",
+    "I'm not sure yet",
+    "Not decided",
+    "No idea!",
+    "Je ne sais pas encore",
+    "Pas encore défini",
+    "aucune idee",
+  ])("does not take %j for an answer", (words) => {
+    expect(computeLeadScore({ timeline: words, decisionAuthority: words })).toMatchObject({
+      urgency: 0,
+      decisionAuthority: 0,
+    });
   });
 });
 

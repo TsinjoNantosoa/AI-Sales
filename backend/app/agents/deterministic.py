@@ -53,7 +53,7 @@ def run_deterministic_agent(*, lead: Lead, user_message: str, fallback: bool = F
     missing: list[str] = []
     if not (lead.service_interest or extracted.get("service_interest")):
         missing.append("serviceInterest")
-    if lead.budget_max is None and extracted.get("budget_max") is None:
+    if not (lead.budget_max or extracted.get("budget_max")):
         missing.append("budget")
     if not (lead.timeline or extracted.get("timeline")):
         missing.append("timeline")

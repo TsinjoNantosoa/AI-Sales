@@ -27,19 +27,33 @@ __all__ = [
     "default_scoring_thresholds",
 ]
 
+# "Not defined yet" in the public form, "I don't know" in the chat: this is not an answer.
+NO_ANSWER = re.compile(
+    r"(not (defined|decided|sure)|i['’]?m not sure|(i )?(don['’]?t|do not) know|no idea"
+    r"|(je )?(ne )?sais pas|pas (encore )?(d[ée]fini|d[ée]cid[ée]|s[ûu]re?)|aucune id[ée]e)"
+    r"( yet| encore)?[ .!…]*"
+)
+
 
 def compute_lead_score(
     lead: Lead | dict[str, Any],
     thresholds: ScoringThresholds | None = None,
 ) -> dict[str, Any]:
-    """Compute score breakdown matching frontend computeLeadScore."""
+    """Compute score breakdown matching frontend computeLeadScore.
+
+    A question without an answer gives no points: a lead gets warmer with what is known.
+    """
 
     def g(key: str, default: Any = None) -> Any:
         if isinstance(lead, dict):
             return lead.get(key, default)
         return getattr(lead, key, default)
 
-    budget_fit = 10
+    def answer(key: str) -> str:
+        text = (g(key) or "").strip().lower()
+        return "" if NO_ANSWER.fullmatch(text) else text
+
+    budget_fit = 0
     budget_max = g("budget_max")
     budget_min = g("budget_min")
     if budget_max and budget_max >= 10000:
@@ -50,39 +64,47 @@ def compute_lead_score(
         budget_fit = 15
     elif budget_min and budget_min >= 1000:
         budget_fit = 12
+    elif budget_max or budget_min:
+        budget_fit = 10
 
-    urgency = 8
-    timeline = (g("timeline") or "").lower()
+    urgency = 0
+    timeline = answer("timeline")
     if "immediately" in timeline:
         urgency = 20
     elif "30" in timeline:
         urgency = 16
     elif "3 month" in timeline and "more than" not in timeline:
         urgency = 10
+    elif timeline:
+        urgency = 8
 
-    service_fit = 10
-    interest = (g("service_interest") or "").lower()
+    service_fit = 0
+    interest = answer("service_interest")
     # Whole words: "maintenance" or "email" must not count as "AI"
     if "automation" in interest or re.search(r"\b(ai|ia|rag)\b", interest):
         service_fit = 18
     elif interest:
         service_fit = 14
 
-    decision_authority = 8
-    auth = (g("decision_authority") or "").lower()
+    decision_authority = 0
+    auth = answer("decision_authority")
     if "team" in auth:
         decision_authority = 10
     elif re.search(r"\b(no|not|don['’]?t|cannot|can['’]?t|non|pas)\b", auth):
         decision_authority = 8
     elif re.search(r"\byes\b|\boui\b|decide|décide|decision[- ]maker|décideur", auth):
         decision_authority = 15
+    elif auth:
+        decision_authority = 8
 
-    company_size_score = 8
-    size = g("company_size") or ""
+    company_size_score = 0
+    size = answer("company_size")
     if "500" in size or "201" in size:
         company_size_score = 12
     elif "51" in size or "11" in size:
         company_size_score = 10
+    elif size:
+        company_size_score = 8
 
     profile_completeness = 0
     if g("first_name"):

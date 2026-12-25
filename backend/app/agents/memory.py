@@ -33,8 +33,8 @@ def compute_known_and_missing(lead: Lead) -> tuple[list[str], list[str]]:
     known: list[str] = []
     missing: list[str] = []
     for attr, label in QUALIFICATION_FIELDS:
-        value = getattr(lead, attr, None)
-        if value is None or value == "":
+        # A budget of 0 is an empty field, not an answer
+        if not getattr(lead, attr, None):
             missing.append(label)
         else:
             known.append(label)

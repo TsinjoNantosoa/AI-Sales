@@ -38,7 +38,11 @@ import { relativeToNow, daysAgo, hoursAgo, minutesAgo, daysFromNow, dateOnlyFrom
 import { computeLeadScore, temperatureFromScore } from "@/lib/score";
 import { patchFromAnswer } from "@/lib/qualificationFlow";
 
+/** To raise when the demo data change: returning visitors then get the new ones. */
+const DEMO_DATA_VERSION = 2;
+
 export interface MockDatabase {
+  version: number;
   users: User[];
   leads: Lead[];
   conversations: Conversation[];
@@ -287,6 +291,7 @@ function createSeedDatabase(): MockDatabase {
   const messages = conversations.flatMap((c) => c.messages ?? []);
 
   return {
+    version: DEMO_DATA_VERSION,
     users: refreshIsoDates([...mockUsers], ["createdAt", "lastActive"]),
     leads,
     conversations,
@@ -327,7 +332,7 @@ export function getDatabase(): MockDatabase {
     const raw = localStorage.getItem(STORAGE_KEYS.mockDatabase);
     if (raw) {
       const parsed = JSON.parse(raw) as MockDatabase;
-      if (parsed?.leads && Array.isArray(parsed.leads) && parsed.users) {
+      if (parsed?.version === DEMO_DATA_VERSION && Array.isArray(parsed.leads) && parsed.users) {
         db = {
           ...createSeedDatabase(),
           ...parsed,

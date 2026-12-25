@@ -37,6 +37,7 @@ from app.models import (
     Workflow,
 )
 from app.models.setting import AppSetting
+from app.services.scoring import compute_lead_score
 from app.services.settings import DEFAULT_SETTINGS
 from app.utils import utcnow
 from sqlalchemy import select
@@ -65,6 +66,36 @@ SOURCES = [
     LeadSource.EMAIL,
     LeadSource.REFERRAL,
     LeadSource.LINKEDIN,
+]
+
+# From a complete file to a first contact, so that the demo shows every temperature
+LEAD_ANSWERS = [
+    {
+        "budget_min": 5000,
+        "budget_max": 10000,
+        "timeline": "Immediately",
+        "company_size": "51–200",
+        "decision_authority": "Yes, I decide",
+    },
+    {
+        "budget_min": 3000,
+        "budget_max": 5000,
+        "timeline": "Within 30 days",
+        "company_size": "11–50",
+        "decision_authority": "It's a team decision",
+    },
+    {
+        "budget_min": 1000,
+        "budget_max": 3000,
+        "timeline": "Within 3 months",
+        "company_size": "11–50",
+    },
+    {
+        "timeline": "More than 3 months",
+        "company_size": "201–500",
+        "decision_authority": "No, I need approval",
+    },
+    {"timeline": "Not defined yet"},
 ]
 
 
@@ -179,14 +210,6 @@ async def seed_leads_and_related(db: AsyncSession, users: dict[str, User]) -> No
         if found.scalar_one_or_none():
             continue
         assignee = assignees[i % len(assignees)]
-        score = 25 + (i * 3) % 70
-        temp = (
-            LeadTemperature.HOT
-            if score >= 70
-            else LeadTemperature.WARM
-            if score >= 40
-            else LeadTemperature.COLD
-        )
         status = [
             LeadStatus.NEW,
             LeadStatus.CONTACTED,
@@ -206,20 +229,18 @@ async def seed_leads_and_related(db: AsyncSession, users: dict[str, User]) -> No
             language="en" if i % 2 == 0 else "fr",
             source=SOURCES[i % len(SOURCES)],
             service_interest="AI Automation" if i % 2 == 0 else "CRM Integration",
-            budget_min=1000 * ((i % 5) + 1),
-            budget_max=3000 * ((i % 5) + 1),
-            timeline="Within 30 days" if i % 3 else "Immediately",
             need_description="Looking for automation to qualify inbound leads faster.",
             estimated_value=5000 + i * 500,
-            score=score,
-            temperature=temp,
             status=status,
-            priority=Priority.HIGH if temp == LeadTemperature.HOT else Priority.MEDIUM,
             assigned_user_id=assignee.id,
             consent_given=True,
-            company_size="11-50" if i % 2 else "51-200",
-            decision_authority="Yes, I decide" if i % 3 == 0 else "Team decision",
             last_interaction_at=now - timedelta(hours=i),
+            **LEAD_ANSWERS[i % len(LEAD_ANSWERS)],
+        )
+        result = compute_lead_score(lead)
+        lead.score, lead.temperature = result["total"], result["temperature"]
+        lead.priority = (
+            Priority.HIGH if lead.temperature == LeadTemperature.HOT else Priority.MEDIUM
         )
         db.add(lead)
         await db.flush()

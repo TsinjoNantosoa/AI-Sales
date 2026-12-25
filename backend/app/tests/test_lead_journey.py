@@ -11,6 +11,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from app.agents.memory import compute_known_and_missing
 from app.core.config import get_settings
 from app.core.enums import AppointmentStatus, MessageSender
 from app.models.appointment import Appointment
@@ -24,6 +25,7 @@ from app.models.user import User
 from app.models.workflow import Workflow, WorkflowExecution
 from app.services.follow_up import FollowUpService
 from app.services.n8n_internal import N8nInternalService
+from app.services.public_flow import _qualification_info
 from app.services.qualification_flow import BOOK_REPLY, QUESTIONS, apply_answer, side_request
 from app.services.scoring import compute_lead_score, parse_budget_range
 from app.tests.conftest import requires_db
@@ -131,6 +133,12 @@ def test_an_unclear_answer_is_never_turned_into_a_value():
     lead = _lead()
     assert apply_answer(lead, 3, "It depends on the scope") == {}
     assert lead.budget_max is None
+
+
+def test_an_empty_budget_field_is_still_a_question_to_ask():
+    lead = _lead(budget_min=0, budget_max=0, timeline="Immediately")
+    assert "budget_max" in _qualification_info(lead).missing_fields
+    assert "budget" in compute_known_and_missing(lead)[1]
 
 
 def test_every_suggested_budget_is_understood():
@@ -258,6 +266,26 @@ async def test_a_complete_form_can_be_hot_from_the_start(client: AsyncClient):
     )
     assert chat["lead"]["temperature"] == "HOT"
     assert chat["lead"]["priority"] == "High"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_visitor_who_answers_nothing_precise_stays_cold(client: AsyncClient):
+    chat = await _open_chat(client, timeline="Not defined yet")
+    assert (chat["lead"]["score"], chat["lead"]["temperature"]) == (8, "COLD")
+
+    data = await _answer(client, chat, 0, "I have a question")
+    assert data["lead"]["status"] == "CONTACTED"
+
+    for step, answer in enumerate(["Not sure", "A few", "It depends", "I don't know yet"], start=1):
+        data = await _answer(client, chat, step, answer)
+        assert data["lead"]["temperature"] == "COLD"
+    assert data["lead"]["timeline"] == "I don't know yet"
+    data = await _answer(client, chat, 5, "I don't know yet")
+    assert data["qualification"]["completed"] is True
+    assert data["lead"]["temperature"] == "COLD"
+    assert data["lead"]["score"] < 40
+    assert "Your project is still taking shape" in data["assistantMessage"]["content"]
 
 
 @requires_db

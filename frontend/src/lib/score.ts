@@ -14,24 +14,39 @@ export function temperatureFromScore(
   return "COLD";
 }
 
+/** "Not defined yet" in the public form, "I don't know" in the chat: this is not an answer. */
+const NO_ANSWER =
+  /^(not (defined|decided|sure)|i['’]?m not sure|(i )?(don['’]?t|do not) know|no idea|(je )?(ne )?sais pas|pas (encore )?(d[ée]fini|d[ée]cid[ée]|s[ûu]re?)|aucune id[ée]e)( yet| encore)?[ .!…]*$/;
+
+function answerText(value?: string): string {
+  const text = (value ?? "").trim().toLowerCase();
+  return NO_ANSWER.test(text) ? "" : text;
+}
+
+/**
+ * Same rules as backend/app/services/scoring.py.
+ * A question without an answer gives no points: a lead gets warmer with what is known.
+ */
 export function computeLeadScore(lead: Partial<Lead> & {
   companySize?: string;
   decisionAuthority?: string;
 }): LeadScoreBreakdown {
-  let budgetFit = 10;
+  let budgetFit = 0;
   if (lead.budgetMax && lead.budgetMax >= 10000) budgetFit = 25;
   else if (lead.budgetMax && lead.budgetMax >= 5000) budgetFit = 20;
   else if (lead.budgetMax && lead.budgetMax >= 3000) budgetFit = 15;
   else if (lead.budgetMin && lead.budgetMin >= 1000) budgetFit = 12;
+  else if (lead.budgetMax || lead.budgetMin) budgetFit = 10;
 
-  let urgency = 8;
-  const timeline = (lead.timeline ?? "").toLowerCase();
+  let urgency = 0;
+  const timeline = answerText(lead.timeline);
   if (timeline.includes("immediately")) urgency = 20;
   else if (timeline.includes("30")) urgency = 16;
   else if (timeline.includes("3 month") && !timeline.includes("more than")) urgency = 10;
+  else if (timeline) urgency = 8;
 
-  let serviceFit = 10;
-  const interest = (lead.serviceInterest ?? "").toLowerCase();
+  let serviceFit = 0;
+  const interest = answerText(lead.serviceInterest);
   // Whole words: "maintenance" or "email" must not count as "AI"
   if (interest.includes("automation") || /\b(ai|ia|rag)\b/.test(interest)) {
     serviceFit = 18;
@@ -39,16 +54,18 @@ export function computeLeadScore(lead: Partial<Lead> & {
     serviceFit = 14;
   }
 
-  let decisionAuthority = 8;
-  const auth = (lead.decisionAuthority ?? "").toLowerCase();
+  let decisionAuthority = 0;
+  const auth = answerText(lead.decisionAuthority);
   if (auth.includes("team")) decisionAuthority = 10;
   else if (/\b(no|not|don['’]?t|cannot|can['’]?t|non|pas)\b/.test(auth)) decisionAuthority = 8;
   else if (/\byes\b|\boui\b|decide|décide|decision[- ]maker|décideur/.test(auth)) decisionAuthority = 15;
+  else if (auth) decisionAuthority = 8;
 
-  let companySize = 8;
-  const size = lead.companySize ?? "";
+  let companySize = 0;
+  const size = answerText(lead.companySize);
   if (size.includes("500") || size.includes("201")) companySize = 12;
   else if (size.includes("51") || size.includes("11")) companySize = 10;
+  else if (size) companySize = 8;
 
   let profileCompleteness = 0;
   if (lead.firstName) profileCompleteness += 2;

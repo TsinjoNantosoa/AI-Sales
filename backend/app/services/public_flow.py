@@ -108,7 +108,7 @@ def _qualification_info(
     need = lead.need_description or ""
     if not need.strip() or len(need.strip()) < 10:
         missing.append("need_description")
-    if lead.budget_max is None and lead.budget_min is None:
+    if not lead.budget_max and not lead.budget_min:
         missing.append("budget_max")
     if not (lead.timeline or "").strip():
         missing.append("timeline")
