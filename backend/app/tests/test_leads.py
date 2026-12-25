@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from httpx import AsyncClient
 
@@ -64,3 +66,53 @@ async def test_duplicate_lead(client: AsyncClient):
     assert r1.status_code == 200
     r2 = await client.post("/api/v1/leads", headers=headers, json=payload)
     assert r2.status_code == 409
+
+
+async def _new_lead(client: AsyncClient, headers: dict[str, str], **data) -> dict:
+    response = await client.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "firstName": "Nadia",
+            "lastName": "Berg",
+            "companyName": "Lumen Studio",
+            "email": f"{uuid.uuid4().hex[:10]}@lumen.example",
+            "serviceInterest": "AI Automation",
+            **data,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["score", "archive", "assign"])
+async def test_lead_actions_answer_with_the_saved_lead(client: AsyncClient, action: str):
+    headers = {"Authorization": f"Bearer {await _token(client)}"}
+    seller = str(uuid.uuid5(uuid.NAMESPACE_DNS, "sales@aisales.demo"))
+    lead = await _new_lead(client, headers, score=5, temperature="COLD")
+    response = await client.post(
+        f"/api/v1/leads/{lead['id']}/{action}", headers=headers, json={"userId": seller}
+    )
+    assert response.status_code == 200, response.text
+    saved = (await client.get(f"/api/v1/leads/{lead['id']}", headers=headers)).json()
+    assert saved == response.json()
+    if action == "score":
+        assert saved["score"] == 28
+    elif action == "archive":
+        assert saved["status"] == "ARCHIVED"
+    else:
+        assert saved["assignedUserId"] == seller
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_team_member_can_be_renamed(client: AsyncClient):
+    headers = {"Authorization": f"Bearer {await _token(client)}"}
+    seller = uuid.uuid5(uuid.NAMESPACE_DNS, "sales@aisales.demo")
+    response = await client.patch(
+        f"/api/v1/users/{seller}", headers=headers, json={"firstName": "Samira"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["firstName"] == "Samira"

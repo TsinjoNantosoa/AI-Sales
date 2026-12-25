@@ -14,7 +14,9 @@ from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
-    pass
+    # Values set by the database, such as `updated_at`, come back with each INSERT and UPDATE:
+    # an async session cannot fetch them later, when the row is turned into a response.
+    __mapper_args__ = {"eager_defaults": True}
 
 
 settings = get_settings()
