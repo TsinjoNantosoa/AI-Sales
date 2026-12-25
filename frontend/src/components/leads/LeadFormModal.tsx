@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -12,10 +12,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { leadService } from "@/services/leadService";
 import { teamService } from "@/services/teamService";
+import { COMPANY_SIZES } from "@/lib/constants";
 import { queryKeys } from "@/lib/queryKeys";
+import { useAuthStore } from "@/stores/authStore";
 import type { Lead } from "@/types";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
+
+/** An empty amount is not known yet: null, never 0. */
+const amount = z.preprocess((value) => (value === "" ? null : value), z.coerce.number().nullish());
 
 const schema = z.object({
   firstName: z.string().min(1, "Required"),
@@ -27,11 +32,13 @@ const schema = z.object({
   language: z.string().optional(),
   serviceInterest: z.string().min(1, "Required"),
   source: z.string().optional(),
-  budgetMin: z.coerce.number().optional(),
-  budgetMax: z.coerce.number().optional(),
+  budgetMin: amount,
+  budgetMax: amount,
   timeline: z.string().optional(),
+  companySize: z.string().optional(),
+  decisionAuthority: z.string().optional(),
   needDescription: z.string().optional(),
-  estimatedValue: z.coerce.number().optional(),
+  estimatedValue: amount,
   assignedUserId: z.string().optional(),
   priority: z.enum(["Low", "Medium", "High", "Urgent"]).optional(),
   status: z.string().optional(),
@@ -47,8 +54,14 @@ interface Props {
   lead?: Lead | null;
 }
 
-export function LeadFormModal({ open, onOpenChange, lead }: Props) {
+/** The API answers null for what is not known yet, where the form expects no value. */
+const withoutNulls = (lead: Lead) =>
+  Object.fromEntries(Object.entries(lead).filter(([, value]) => value !== null)) as unknown as Lead;
+
+export function LeadFormModal({ open, onOpenChange, lead: savedLead }: Props) {
   const qc = useQueryClient();
+  const lead = useMemo(() => savedLead && withoutNulls(savedLead), [savedLead]);
+  const user = useAuthStore((s) => s.user);
   const isEdit = !!lead;
 
   const { data: users = [] } = useQuery({
@@ -62,6 +75,7 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
   });
 
   useEffect(() => {
+    if (!open) return;
     if (lead) {
       reset({
         firstName: lead.firstName,
@@ -76,6 +90,8 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
         budgetMin: lead.budgetMin,
         budgetMax: lead.budgetMax,
         timeline: lead.timeline,
+        companySize: lead.companySize,
+        decisionAuthority: lead.decisionAuthority,
         needDescription: lead.needDescription,
         estimatedValue: lead.estimatedValue,
         assignedUserId: lead.assignedUserId,
@@ -86,10 +102,10 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
     } else {
       reset({});
     }
-  }, [lead, reset]);
+  }, [open, lead, reset]);
 
   const mutation = useMutation({
-    mutationFn: async (data: FormData) => {
+    mutationFn: async ({ notes, ...data }: FormData) => {
       const payload = {
         ...data,
         phone: data.phone,
@@ -97,19 +113,25 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
         language: data.language || "en",
         source: (data.source as Lead["source"]) || "Manual",
         status: (data.status as Lead["status"]) || "NEW",
-        temperature: "COLD" as Lead["temperature"],
-        score: 0,
         priority: data.priority || "Medium",
         tags: data.tags ? data.tags.split(",").map((t) => t.trim()).filter(Boolean) : [],
-        consentGiven: true,
       };
-      if (isEdit && lead) {
-        return leadService.updateLead(lead.id, payload);
+      const saved = lead
+        ? await leadService.updateLead(lead.id, payload)
+        : await leadService.createLead({
+            ...payload,
+            needDescription: data.needDescription || "",
+            consentGiven: true,
+          });
+      if (notes?.trim()) {
+        await leadService.addNote(saved.id, notes.trim(), user?.id ?? "u1", user ? `${user.firstName} ${user.lastName}` : "Admin");
       }
-      return leadService.createLead(payload as Omit<Lead, "id" | "createdAt" | "updatedAt">);
+      return saved;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.leads.all });
+      for (const queryKey of [queryKeys.leads.all, queryKeys.activities.all, queryKeys.notifications.all]) {
+        qc.invalidateQueries({ queryKey });
+      }
       toast.success(isEdit ? "Lead updated successfully." : "Lead created successfully.");
       onOpenChange(false);
     },
@@ -117,6 +139,16 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
   });
 
   const SERVICES = ["AI Automation", "CRM Automation", "RAG Chatbot", "n8n Workflow Development", "Odoo Integration", "Custom Software Development", "Other"];
+  const TIMELINES = ["Immediately", "Within 30 days", "Within 3 months", "More than 3 months"];
+  // Same answers as in the chat, so that they count the same in the score
+  const DECISION_MAKERS: Record<string, string> = {
+    "Yes, I decide": "Decides alone",
+    "No, I need approval": "Needs approval",
+    "It's a team decision": "Team decision",
+  };
+  /** A visitor can answer in their own words: that answer is shown among the choices. */
+  const withAnswer = (choices: string[], answer?: string) =>
+    answer && !choices.includes(answer) ? [...choices, answer] : choices;
   const STATUSES: Lead["status"][] = ["NEW","CONTACTED","QUALIFYING","QUALIFIED","MEETING_SCHEDULED","PROPOSAL_SENT","NEGOTIATION","WON","LOST","INACTIVE"];
   const salesUsers = users.filter((u) => u.role !== "ADMIN");
 
@@ -126,7 +158,8 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
         <DialogHeader>
           <DialogTitle>{isEdit ? "Edit Lead" : "New Lead"}</DialogTitle>
         </DialogHeader>
-        <form onSubmit={handleSubmit((d) => mutation.mutate(d))}>
+        <form onSubmit={handleSubmit((d) => mutation.mutate(d), () => toast.error("Some required fields are missing or invalid."))}>
+          {/* Every tab stays mounted, so that a choice is still shown after a change of tab */}
           <Tabs defaultValue="contact">
             <TabsList className="mb-4">
               <TabsTrigger value="contact">Contact</TabsTrigger>
@@ -134,7 +167,7 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
               <TabsTrigger value="assignment">Assignment</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="contact" className="space-y-4">
+            <TabsContent value="contact" forceMount className="space-y-4 data-[state=inactive]:hidden">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label>First Name *</Label>
@@ -170,7 +203,7 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
                 </div>
                 <div className="space-y-1.5">
                   <Label>Language</Label>
-                  <Select onValueChange={(v) => setValue("language", v)}>
+                  <Select onValueChange={(v) => setValue("language", v)} defaultValue={lead?.language}>
                     <SelectTrigger><SelectValue placeholder="Language" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="en">English</SelectItem>
@@ -181,7 +214,7 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
               </div>
             </TabsContent>
 
-            <TabsContent value="opportunity" className="space-y-4">
+            <TabsContent value="opportunity" forceMount className="space-y-4 data-[state=inactive]:hidden">
               <div className="space-y-1.5">
                 <Label>Service Interest *</Label>
                 <Select onValueChange={(v) => setValue("serviceInterest", v)} defaultValue={lead?.serviceInterest}>
@@ -207,10 +240,30 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
                 </div>
                 <div className="space-y-1.5">
                   <Label>Timeline</Label>
-                  <Select onValueChange={(v) => setValue("timeline", v)}>
+                  <Select onValueChange={(v) => setValue("timeline", v)} defaultValue={lead?.timeline}>
                     <SelectTrigger><SelectValue placeholder="Select timeline" /></SelectTrigger>
                     <SelectContent>
-                      {["Immediately","Within 30 days","Within 3 months","More than 3 months"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                      {withAnswer(TIMELINES, lead?.timeline).map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label>Company Size</Label>
+                  <Select onValueChange={(v) => setValue("companySize", v)} defaultValue={lead?.companySize}>
+                    <SelectTrigger><SelectValue placeholder="Select size" /></SelectTrigger>
+                    <SelectContent>
+                      {withAnswer(COMPANY_SIZES, lead?.companySize).map((s) => <SelectItem key={s} value={s}>{s} employees</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Decision Maker</Label>
+                  <Select onValueChange={(v) => setValue("decisionAuthority", v)} defaultValue={lead?.decisionAuthority}>
+                    <SelectTrigger><SelectValue placeholder="Who decides?" /></SelectTrigger>
+                    <SelectContent>
+                      {withAnswer(Object.keys(DECISION_MAKERS), lead?.decisionAuthority).map((d) => <SelectItem key={d} value={d}>{DECISION_MAKERS[d] ?? d}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -221,7 +274,7 @@ export function LeadFormModal({ open, onOpenChange, lead }: Props) {
               </div>
             </TabsContent>
 
-            <TabsContent value="assignment" className="space-y-4">
+            <TabsContent value="assignment" forceMount className="space-y-4 data-[state=inactive]:hidden">
               <div className="space-y-1.5">
                 <Label>Assign To</Label>
                 <Select onValueChange={(v) => setValue("assignedUserId", v)} defaultValue={lead?.assignedUserId}>

@@ -134,6 +134,50 @@ describe("score", () => {
   });
 });
 
+describe("score of a lead managed in the CRM (demo mode)", () => {
+  const contact = {
+    firstName: "Nadia",
+    lastName: "Berg",
+    companyName: "Lumen Studio",
+    email: "nadia@lumen.example",
+    country: "",
+    serviceInterest: "AI Automation",
+    needDescription: "",
+  };
+
+  beforeEach(() => resetDatabase());
+
+  it("follows the answers added by a salesperson", async () => {
+    const lead = await leadService.createLead(contact);
+    expect(lead).toMatchObject({ score: 28, temperature: "COLD" });
+
+    expect(await leadService.updateLead(lead.id, { tags: ["Fair"], priority: "Low" })).toMatchObject({ score: 28 });
+    const warm = await leadService.updateLead(lead.id, { budgetMin: 3000, budgetMax: 5000 });
+    expect(warm).toMatchObject({ score: 48, temperature: "WARM" });
+    const hot = await leadService.updateLead(lead.id, {
+      timeline: "Within 30 days",
+      decisionAuthority: "Yes, I decide",
+    });
+    expect(hot).toMatchObject({ score: 79, temperature: "HOT", priority: "High" });
+
+    const { activities, notifications } = getDatabase();
+    const updates = activities.filter((a) => a.leadId === lead.id && a.type === "scored");
+    expect(updates.map((a) => a.description)).toEqual(["Score updated to 79 (HOT)", "Score updated to 48 (WARM)"]);
+    expect(notifications.filter((n) => n.relatedId === lead.id).map((n) => n.title)).toEqual(["Hot lead detected"]);
+  });
+
+  it("keeps the company size given in the public form", async () => {
+    const lead = await leadService.createLead({ ...contact, companySize: "51–200" });
+    expect(lead).toMatchObject({ companySize: "51–200", score: 38 });
+    expect(await leadService.scoreLead(lead.id)).toMatchObject({ score: 38 });
+  });
+
+  it("does not guess the temperature of an imported contact", async () => {
+    const { imported } = await leadService.importLeads([contact]);
+    expect(imported[0]).toMatchObject({ score: 29, temperature: "COLD" });
+  });
+});
+
 describe("appointmentService", () => {
   beforeEach(() => {
     resetDatabase();

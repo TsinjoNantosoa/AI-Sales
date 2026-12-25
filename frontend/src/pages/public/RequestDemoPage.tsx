@@ -13,7 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import { leadService } from "@/services/leadService";
 import { publicService } from "@/services/publicService";
-import { USE_MOCKS } from "@/lib/constants";
+import { COMPANY_SIZES, USE_MOCKS } from "@/lib/constants";
 import { parseBudgetRange } from "@/lib/score";
 import { toast } from "sonner";
 import { BrandLogo } from "@/components/common/BrandLogo";
@@ -25,7 +25,6 @@ const SERVICES = [
 ];
 const BUDGETS = ["Less than $1,000", "$1,000 – $3,000", "$3,000 – $5,000", "$5,000 – $10,000", "More than $10,000", "Not defined yet"];
 const TIMELINES = ["Immediately", "Within 30 days", "Within 3 months", "More than 3 months", "Not defined yet"];
-const COMPANY_SIZES = ["1–10", "11–50", "51–200", "201–500", "500+"];
 const CHANNELS = ["Email", "Phone", "Video call", "WhatsApp"];
 const COUNTRIES = ["United States", "France", "United Kingdom", "Germany", "Canada", "Australia", "Madagascar", "South Africa", "Other"];
 

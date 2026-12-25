@@ -279,8 +279,10 @@ export function LeadDetailPage() {
                   {[
                     ["Source", lead.source],
                     ["Service", lead.serviceInterest],
-                    ["Budget", lead.budgetMin && lead.budgetMax ? `$${lead.budgetMin.toLocaleString()} – $${lead.budgetMax.toLocaleString()}` : "—"],
+                    ["Budget", lead.budgetMax ? `$${(lead.budgetMin ?? 0).toLocaleString()} – $${lead.budgetMax.toLocaleString()}` : "—"],
                     ["Timeline", lead.timeline ?? "—"],
+                    ["Company size", lead.companySize ? `${lead.companySize} employees` : "—"],
+                    ["Decision maker", lead.decisionAuthority ?? "—"],
                     ["Language", lead.language === "fr" ? "French" : "English"],
                     ["Consent", lead.consentGiven ? "Given" : "Not given"],
                   ].map(([k, v]) => (

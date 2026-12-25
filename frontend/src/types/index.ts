@@ -26,13 +26,13 @@ export interface Lead {
   language: string;
   source: LeadSource;
   serviceInterest: string;
-  budgetMin?: number;
-  budgetMax?: number;
+  budgetMin?: number | null;
+  budgetMax?: number | null;
   timeline?: string;
   companySize?: string;
   decisionAuthority?: string;
   needDescription: string;
-  estimatedValue?: number;
+  estimatedValue?: number | null;
   score: number;
   temperature: LeadTemperature;
   status: LeadStatus;

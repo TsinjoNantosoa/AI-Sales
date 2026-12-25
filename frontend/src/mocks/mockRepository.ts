@@ -423,6 +423,57 @@ export function updateLead(id: string, data: Partial<Lead>): Lead {
   return updated;
 }
 
+/** Saves the score given by the current answers, and alerts the salesperson when the lead becomes hot. */
+export function rescoreLead(
+  id: string,
+  patch: Partial<Lead> = {},
+  source?: string
+): { lead: Lead; becameHot: boolean } {
+  const before = getDatabase().leads.find((l) => l.id === id);
+  if (!before) throw new Error("Lead not found");
+
+  const next = { ...before, ...patch };
+  const score = computeLeadScore(next).total;
+  const temperature = temperatureFromScore(score, getDatabase().settings.leadScoring);
+  const becameHot = temperature === "HOT" && before.temperature !== "HOT";
+  const lead = updateLead(id, {
+    ...patch,
+    score,
+    temperature,
+    priority: becameHot && next.priority !== "Urgent" ? "High" : next.priority,
+  });
+
+  if (becameHot) {
+    createNotification({
+      title: "Hot lead detected",
+      message: `${lead.firstName} ${lead.lastName} reached score ${score}`,
+      category: "leads",
+      relatedId: id,
+      relatedType: "lead",
+    });
+  }
+  appendActivity({
+    leadId: id,
+    leadName: `${lead.firstName} ${lead.lastName}`,
+    type: "scored",
+    description: source
+      ? `${source}: score ${score}, ${temperature}`
+      : `Score updated to ${score} (${temperature})`,
+  });
+  return { lead, becameHot };
+}
+
+/** Edit from the CRM: the score follows the answers, unless the edit sets it on purpose. */
+export function editLead(id: string, data: Partial<Lead>): Lead {
+  const lead = getDatabase().leads.find((l) => l.id === id);
+  if (!lead) throw new Error("Lead not found");
+  const before = computeLeadScore(lead);
+  const after = computeLeadScore({ ...lead, ...data });
+  const pointsChanged = (Object.keys(after) as (keyof typeof after)[]).some((key) => after[key] !== before[key]);
+  const scoreGiven = data.score !== undefined || data.temperature !== undefined;
+  return pointsChanged && !scoreGiven ? rescoreLead(id, data).lead : updateLead(id, data);
+}
+
 export function deleteLead(id: string): void {
   mutate((d) => {
     d.leads = d.leads.filter((l) => l.id !== id);
@@ -962,16 +1013,13 @@ export function applyQualificationAnswer(
   const lead = getDatabase().leads.find((l) => l.id === leadId);
   if (!lead) throw new Error("Lead not found");
 
-  const patch: Partial<Lead> = {
-    ...patchFromAnswer(lead, step, answer),
-    lastInteractionAt: new Date().toISOString(),
-  };
-
-  const nextLead = { ...lead, ...patch };
-  const score = computeLeadScore(nextLead).total;
+  const { lead: scored, becameHot } = rescoreLead(
+    leadId,
+    { ...patchFromAnswer(lead, step, answer), lastInteractionAt: new Date().toISOString() },
+    `AI qualification update (step ${step})`
+  );
+  const { score, temperature } = scored;
   const thresholds = getDatabase().settings.leadScoring;
-  const temperature = temperatureFromScore(score, thresholds);
-  const wasHot = lead.temperature === "HOT";
   // Later stages belong to the salesperson: the chat never moves a lead back
   const automatic = ["NEW", "CONTACTED", "QUALIFYING", "QUALIFIED"].includes(lead.status);
   const status: LeadStatus = !automatic
@@ -984,33 +1032,7 @@ export function applyQualificationAnswer(
           ? "CONTACTED"
           : lead.status;
 
-  const becameHot = !wasHot && temperature === "HOT";
-  const updated = updateLead(leadId, {
-    ...patch,
-    score,
-    temperature,
-    status,
-    priority: becameHot && lead.priority !== "Urgent" ? "High" : lead.priority,
-  });
-
-  if (becameHot) {
-    createNotification({
-      title: "Hot lead detected",
-      message: `${updated.firstName} ${updated.lastName} reached score ${score}`,
-      category: "leads",
-      relatedId: updated.id,
-      relatedType: "lead",
-    });
-  }
-
-  appendActivity({
-    leadId,
-    leadName: `${updated.firstName} ${updated.lastName}`,
-    type: "scored",
-    description: `AI qualification update (step ${step}): score ${score}, ${temperature}`,
-  });
-
-  return { lead: updated, score, temperature, becameHot };
+  return { lead: updateLead(leadId, { status }), score, temperature, becameHot };
 }
 
 export { getGoogleCalendarUrl } from "@/lib/calendar";

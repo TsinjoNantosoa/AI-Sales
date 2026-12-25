@@ -87,6 +87,45 @@ async def _new_lead(client: AsyncClient, headers: dict[str, str], **data) -> dic
 
 @requires_db
 @pytest.mark.asyncio
+async def test_the_score_follows_the_answers_added_by_a_salesperson(client: AsyncClient):
+    headers = {"Authorization": f"Bearer {await _token(client)}"}
+    lead = await _new_lead(client, headers)
+    assert (lead["score"], lead["temperature"]) == (28, "COLD")
+
+    async def edit(**data) -> dict:
+        url = f"/api/v1/leads/{lead['id']}"
+        response = await client.patch(url, headers=headers, json=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert (await edit(tags=["Fair"], priority="Low"))["score"] == 28
+    warm = await edit(budgetMin=3000, budgetMax=5000)
+    assert (warm["score"], warm["temperature"]) == (48, "WARM")
+    hot = await edit(timeline="Within 30 days", decisionAuthority="Yes, I decide")
+    assert (hot["score"], hot["temperature"], hot["priority"]) == (79, "HOT", "High")
+
+    activities = await client.get(f"/api/v1/activities?leadId={lead['id']}", headers=headers)
+    updates = [a["description"] for a in activities.json() if a["type"] == "scored"]
+    assert sorted(updates) == ["Score updated to 48 (WARM)", "Score updated to 79 (HOT)"]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_score_sent_on_purpose_is_kept(client: AsyncClient):
+    headers = {"Authorization": f"Bearer {await _token(client)}"}
+    lead = await _new_lead(client, headers, phone="+33142000001", score=55, temperature="WARM")
+    assert (lead["score"], lead["temperature"]) == (55, "WARM")
+
+    url = f"/api/v1/leads/{lead['id']}"
+    # Another phone number changes no point
+    other_phone = await client.patch(url, headers=headers, json={"phone": "+33142000002"})
+    assert other_phone.json()["score"] == 55
+    explicit = await client.patch(url, headers=headers, json={"budgetMax": 9000, "score": 60})
+    assert explicit.json()["score"] == 60
+
+
+@requires_db
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["score", "archive", "assign"])
 async def test_lead_actions_answer_with_the_saved_lead(client: AsyncClient, action: str):
     headers = {"Authorization": f"Bearer {await _token(client)}"}

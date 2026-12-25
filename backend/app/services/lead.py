@@ -34,7 +34,7 @@ from app.services.assignment import LeadAssignmentService
 from app.services.audit import write_audit
 from app.services.hot_lead import announce_hot_lead
 from app.services.mappers import lead_to_out, note_to_out
-from app.services.scoring import LeadScoringService
+from app.services.scoring import LeadScoringService, compute_lead_score
 from app.utils import normalize_email, normalize_phone, to_iso, utcnow
 
 
@@ -168,6 +168,7 @@ class LeadService:
             priority=data.priority,
             status=data.status or LeadStatus.NEW,
             company_size=data.company_size,
+            decision_authority=data.decision_authority,
             assigned_user_id=assigned_id,
             score=data.score or 0,
             temperature=data.temperature or "COLD",
@@ -263,6 +264,7 @@ class LeadService:
                 payload["next_follow_up_at"].replace("Z", "+00:00")
             )
         old_status = lead.status
+        points = compute_lead_score(lead)
         for k, v in payload.items():
             setattr(lead, k, v)
         if "status" in payload and payload["status"] != old_status:
@@ -275,9 +277,28 @@ class LeadService:
                 user_id=user.id,
                 user_name=user.full_name,
             )
+        # The score follows the answers, unless the request sets it on purpose
+        if not payload.keys() & {"score", "temperature"} and compute_lead_score(lead) != points:
+            await self._rescore(lead, user, reason="Lead edited")
         await self.db.flush()
         lead = await self._get_lead(lead.id)
         return lead_to_out(lead)
+
+    async def _rescore(self, lead: Lead, user: CurrentUser, *, reason: str) -> None:
+        previous_temperature = lead.temperature
+        _, data = await self.scoring.score_and_persist(
+            lead, user_id=user.uuid, reason=reason, calculated_by="user"
+        )
+        await create_activity(
+            self.db,
+            lead_id=lead.id,
+            lead_name=f"{lead.first_name} {lead.last_name}",
+            type=ActivityType.SCORED,
+            description=f"Score updated to {data['total']} ({data['temperature']})",
+            user_id=user.id,
+            user_name=user.full_name,
+        )
+        await announce_hot_lead(self.db, lead, previous_temperature=previous_temperature)
 
     async def delete_lead(self, lead_id: uuid.UUID, user: CurrentUser) -> None:
         ensure_permission(user.role, "leads:write")
@@ -341,23 +362,7 @@ class LeadService:
             user_id=user.id,
             lead_assigned_user_id=str(lead.assigned_user_id) if lead.assigned_user_id else None,
         )
-        previous_temperature = lead.temperature
-        lead, data = await self.scoring.score_and_persist(
-            lead,
-            user_id=user.uuid,
-            reason="Manual rescore",
-            calculated_by="user",
-        )
-        await create_activity(
-            self.db,
-            lead_id=lead.id,
-            lead_name=f"{lead.first_name} {lead.last_name}",
-            type=ActivityType.SCORED,
-            description=f"Score updated to {data['total']} ({data['temperature']})",
-            user_id=user.id,
-            user_name=user.full_name,
-        )
-        await announce_hot_lead(self.db, lead, previous_temperature=previous_temperature)
+        await self._rescore(lead, user, reason="Manual rescore")
         await self.db.flush()
         return lead_to_out(lead)
 

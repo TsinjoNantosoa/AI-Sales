@@ -4,7 +4,8 @@ import { apiClient } from "@/lib/apiClient";
 import {
   getDatabase,
   createLead as repoCreateLead,
-  updateLead as repoUpdateLead,
+  editLead as repoEditLead,
+  rescoreLead as repoRescoreLead,
   deleteLead as repoDeleteLead,
   archiveLead as repoArchiveLead,
   assignLead as repoAssignLead,
@@ -25,11 +26,11 @@ export interface CreateLeadInput {
   language?: string;
   source?: Lead["source"];
   serviceInterest: string;
-  budgetMin?: number;
-  budgetMax?: number;
+  budgetMin?: number | null;
+  budgetMax?: number | null;
   timeline?: string;
   needDescription: string;
-  estimatedValue?: number;
+  estimatedValue?: number | null;
   consentGiven?: boolean;
   tags?: string[];
   priority?: Lead["priority"];
@@ -38,6 +39,7 @@ export interface CreateLeadInput {
   score?: number;
   temperature?: Lead["temperature"];
   companySize?: string;
+  decisionAuthority?: string;
 }
 
 function scopeLeads(leads: Lead[], currentUserId?: string, role?: string): Lead[] {
@@ -101,6 +103,8 @@ export const leadService = {
         timeline: data.timeline,
         needDescription: data.needDescription,
         estimatedValue: data.estimatedValue,
+        companySize: data.companySize,
+        decisionAuthority: data.decisionAuthority,
         score,
         temperature: data.temperature ?? temperatureFromScore(score, settings.leadScoring),
         status: data.status ?? "NEW",
@@ -116,7 +120,7 @@ export const leadService = {
   async updateLead(id: string, data: Partial<Lead>): Promise<Lead> {
     if (USE_MOCKS) {
       await delay();
-      return repoUpdateLead(id, data);
+      return repoEditLead(id, data);
     }
     return apiClient.patch(`/leads/${id}`, data);
   },
@@ -160,7 +164,7 @@ export const leadService = {
       for (const id of ids) {
         if (data.status) repoMoveLead(id, data.status);
         else if (data.assignedUserId) repoAssignLead(id, data.assignedUserId);
-        else repoUpdateLead(id, data);
+        else repoEditLead(id, data);
       }
       return;
     }
@@ -188,14 +192,7 @@ export const leadService = {
   async scoreLead(id: string): Promise<Lead> {
     if (USE_MOCKS) {
       await delay(500);
-      const lead = getDatabase().leads.find((l) => l.id === id);
-      if (!lead) throw new Error("Lead not found");
-      const breakdown = computeLeadScore(lead);
-      const thresholds = getDatabase().settings.leadScoring;
-      return repoUpdateLead(id, {
-        score: breakdown.total,
-        temperature: temperatureFromScore(breakdown.total, thresholds),
-      });
+      return repoRescoreLead(id).lead;
     }
     return apiClient.post(`/leads/${id}/score`);
   },
@@ -234,20 +231,24 @@ export const leadService = {
           rejected.push({ row: i + 1, reason: "Missing required fields" });
           return;
         }
+        const contact = {
+          firstName: row.firstName,
+          lastName: row.lastName,
+          companyName: row.companyName || "Unknown",
+          email: row.email,
+          phone: row.phone,
+          country: row.country || "Unknown",
+          language: row.language || "en",
+          source: row.source || "Manual",
+          serviceInterest: row.serviceInterest || "Other",
+          needDescription: row.needDescription || "Imported via CSV",
+        };
+        const score = row.score ?? computeLeadScore(contact).total;
         imported.push(
           repoCreateLead({
-            firstName: row.firstName,
-            lastName: row.lastName,
-            companyName: row.companyName || "Unknown",
-            email: row.email,
-            phone: row.phone,
-            country: row.country || "Unknown",
-            language: row.language || "en",
-            source: row.source || "Manual",
-            serviceInterest: row.serviceInterest || "Other",
-            needDescription: row.needDescription || "Imported via CSV",
-            score: row.score ?? 40,
-            temperature: row.temperature ?? "WARM",
+            ...contact,
+            score,
+            temperature: row.temperature ?? temperatureFromScore(score, getDatabase().settings.leadScoring),
             status: row.status ?? "NEW",
             consentGiven: true,
             tags: ["imported"],

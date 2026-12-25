@@ -62,6 +62,7 @@ class LeadCreate(APIModel):
     score: int | None = None
     temperature: LeadTemperature | None = None
     company_size: str | None = None
+    decision_authority: str | None = Field(default=None, max_length=100)
 
 
 class LeadUpdate(APIModel):

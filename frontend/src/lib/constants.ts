@@ -19,3 +19,5 @@ export const DEMO_PASSWORDS: Record<string, string> = {
 };
 
 export const DEFAULT_ASSIGNEE_ID = "u2";
+
+export const COMPANY_SIZES = ["1–10", "11–50", "51–200", "201–500", "500+"];
