@@ -6,11 +6,12 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import LeadTemperature, NotificationCategory
+from app.core.enums import LeadTemperature, NotificationCategory, Priority
 from app.models.lead import Lead
 from app.services.automation_events import AutomationEventService
 from app.services.notification import create_notification
 from app.services.settings import SettingsService
+from app.utils import utcnow
 
 HOT_LEAD_TITLE = "Hot lead detected"
 
@@ -26,6 +27,10 @@ async def announce_hot_lead(
     """Notify the salesperson and tell n8n. Returns True only on the change to HOT."""
     if lead.temperature != LeadTemperature.HOT or previous_temperature == LeadTemperature.HOT:
         return False
+
+    if lead.priority in (Priority.LOW, Priority.MEDIUM):
+        lead.priority = Priority.HIGH
+        lead.updated_at = utcnow()
 
     settings = await SettingsService(db)._load_merged()
     alerts_enabled = (settings.get("notifications") or {}).get("hot_lead_alerts", True)

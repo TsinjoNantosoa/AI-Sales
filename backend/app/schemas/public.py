@@ -47,7 +47,8 @@ class PublicConversationOut(ConversationOut):
 
 class PublicMessageResponse(APIModel):
     conversation: ConversationOut
-    assistant_message: MessageOut
+    # None while a salesperson is answering: the assistant stays out
+    assistant_message: MessageOut | None = None
     lead: LeadOut
     qualification: QualificationInfo
 

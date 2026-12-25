@@ -138,10 +138,12 @@ def _qualification_info(
 
 def _chat_state(conv: Conversation) -> tuple[int, tuple[str, ...]]:
     """Question currently asked and its suggested answers, as saved with the last AI message."""
+    with_a_person = conv.status in (ConversationStatus.HUMAN_HANDOFF, ConversationStatus.ASSIGNED)
     for message in reversed(conv.messages or []):
         meta = message.metadata_json or {}
         if message.sender_type == MessageSender.AI and "step" in meta:
-            return int(meta["step"]), tuple(meta.get("quickReplies") or ())
+            replies = () if with_a_person else tuple(meta.get("quickReplies") or ())
+            return int(meta["step"]), replies
     return 0, QUESTIONS[0].quick_replies
 
 
@@ -341,9 +343,15 @@ class PublicFlowService:
         )
         await self.db.flush()
 
+        if conv.status == ConversationStatus.ASSIGNED:
+            # A salesperson is answering in this conversation: nothing to add
+            conv.updated_at = utcnow()
+            lead.last_interaction_at = utcnow()
+            return await self._turn_response(conv, lead, None, step, ())
+
         quick_replies: tuple[str, ...]
         if conv.status == ConversationStatus.HUMAN_HANDOFF:
-            # A person has taken over: the assistant passes the message on and stays out
+            # Waiting for a person: the assistant passes the message on and stays out
             result = AgentRunResult(
                 reply=(
                     "Your message has been passed on to our team. "
@@ -381,15 +389,24 @@ class PublicFlowService:
         self.db.add(assistant)
         conv.updated_at = utcnow()
         lead.last_interaction_at = utcnow()
-        await self.db.flush()
+        return await self._turn_response(conv, lead, assistant, next_step, quick_replies)
 
+    async def _turn_response(
+        self,
+        conv: Conversation,
+        lead: Lead,
+        assistant: Message | None,
+        next_step: int,
+        quick_replies: tuple[str, ...],
+    ) -> PublicMessageResponse:
+        await self.db.flush()
         conv = await self._get_conversation(conv.id)
         await self.db.refresh(conv, attribute_names=["messages"])
         lead = await self._get_lead(lead.id)
         thresholds = await get_scoring_thresholds(self.db)
         return PublicMessageResponse(
             conversation=conversation_to_out(conv, lead=lead),
-            assistant_message=message_to_out(assistant),
+            assistant_message=message_to_out(assistant) if assistant else None,
             lead=lead_to_out(lead),
             qualification=_qualification_info(
                 lead, thresholds, next_step=next_step, quick_replies=quick_replies

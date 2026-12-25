@@ -19,6 +19,7 @@ from app.integrations.n8n_events import (
     test_payload_for_workflow,
     webhook_path_for_event,
 )
+from app.models.lead import Lead
 from app.models.workflow import Workflow, WorkflowExecution
 from app.schemas.dashboard import WorkflowExecutionOut, WorkflowOut
 from app.services.n8n_execution import N8nExecutionService
@@ -52,7 +53,9 @@ def workflow_to_out(w: Workflow) -> WorkflowOut:
     )
 
 
-def execution_to_out(e: WorkflowExecution, workflow_name: str = "") -> WorkflowExecutionOut:
+def execution_to_out(
+    e: WorkflowExecution, workflow_name: str = "", lead_name: str | None = None
+) -> WorkflowExecutionOut:
     return WorkflowExecutionOut(
         id=str(e.id),
         workflow_id=str(e.workflow_id),
@@ -62,6 +65,7 @@ def execution_to_out(e: WorkflowExecution, workflow_name: str = "") -> WorkflowE
         duration=_fmt_duration(e.duration_ms),
         retry_count=e.retry_count or 0,
         related_lead_id=str(e.lead_id) if e.lead_id else None,
+        related_lead_name=lead_name,
         error_message=e.error_message,
     )
 
@@ -88,7 +92,19 @@ class AutomationService:
             w.id: w.name
             for w in (await self.db.execute(select(Workflow))).scalars().all()
         }
-        return [execution_to_out(e, workflows.get(e.workflow_id, "")) for e in execs]
+        lead_ids = {e.lead_id for e in execs if e.lead_id}
+        names = await self.db.execute(
+            select(Lead.id, Lead.first_name, Lead.last_name).where(Lead.id.in_(lead_ids))
+        )
+        leads = {row.id: f"{row.first_name} {row.last_name}" for row in names}
+        return [
+            execution_to_out(
+                e,
+                workflows.get(e.workflow_id, ""),
+                leads.get(e.lead_id) if e.lead_id else None,
+            )
+            for e in execs
+        ]
 
     async def toggle(self, workflow_id: uuid.UUID, user: CurrentUser) -> WorkflowOut:
         ensure_permission(user.role, "automations:write")

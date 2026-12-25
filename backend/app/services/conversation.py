@@ -162,6 +162,10 @@ class ConversationService:
         )
         self.db.add(msg)
         conv.updated_at = utcnow()
+        if user and mapped == MessageSender.AGENT:
+            # A salesperson has answered: the conversation is theirs, the assistant stays out
+            conv.status = ConversationStatus.ASSIGNED
+            conv.assigned_user_id = user.uuid
         lead = await self._get_lead(conv.lead_id)
         lead.last_interaction_at = utcnow()
         await self.db.flush()

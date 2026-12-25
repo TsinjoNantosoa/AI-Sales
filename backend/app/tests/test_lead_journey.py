@@ -21,7 +21,7 @@ from app.models.lead import Lead
 from app.models.notification import Notification
 from app.models.task import Task
 from app.models.user import User
-from app.models.workflow import Workflow
+from app.models.workflow import Workflow, WorkflowExecution
 from app.services.follow_up import FollowUpService
 from app.services.n8n_internal import N8nInternalService
 from app.services.qualification_flow import BOOK_REPLY, QUESTIONS, apply_answer, side_request
@@ -197,6 +197,7 @@ async def test_full_chat_fills_the_crm_and_alerts_once(client: AsyncClient, db_s
     assert data["lead"]["timeline"] == "Immediately"
     assert f"Lead Score: {scores[-1]}/100" in data["assistantMessage"]["content"]
     assert data["lead"]["decisionAuthority"] == "Yes, I decide"
+    assert data["lead"]["priority"] == "High", "a HOT lead comes first"
     assert data["qualification"]["quickReplies"][0] == BOOK_REPLY
 
     messages = (
@@ -243,6 +244,24 @@ async def test_full_chat_fills_the_crm_and_alerts_once(client: AsyncClient, db_s
 
 @requires_db
 @pytest.mark.asyncio
+async def test_a_complete_form_can_be_hot_from_the_start(client: AsyncClient):
+    chat = await _open_chat(
+        client,
+        phone="+33 1 99 00 31 08",
+        country="France",
+        companySize="11–50",
+        serviceInterest="AI Automation",
+        budgetMin=5000,
+        budgetMax=10000,
+        timeline="Within 30 days",
+        needDescription="We open two new agencies next month.",
+    )
+    assert chat["lead"]["temperature"] == "HOT"
+    assert chat["lead"]["priority"] == "High"
+
+
+@requires_db
+@pytest.mark.asyncio
 async def test_reload_gives_back_the_question_in_progress(client: AsyncClient):
     chat = await _open_chat(client)
     await _answer(client, chat, 0, ANSWERS[0])
@@ -281,6 +300,29 @@ async def test_the_assistant_stays_out_after_a_handoff(client: AsyncClient):
     assert data["conversation"]["status"] == "human_handoff"
     assert "specialist" in data["assistantMessage"]["content"]
     assert data["lead"]["budgetMax"] is None
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_salesperson_answers_without_the_assistant(client: AsyncClient, auth_headers):
+    chat = await _open_chat(client)
+    conversation = f"/api/v1/conversations/{chat['conversation']}"
+    reply = "Hello, this is Alex. I can prepare a quote today."
+    sent = await client.post(
+        f"{conversation}/messages",
+        json={"content": reply, "sender": "agent"},
+        headers=auth_headers,
+    )
+    assert sent.status_code == 200, sent.text
+
+    # The visitor's next message reaches the salesperson, and nothing is added to it
+    data = await _answer(client, chat, 0, "More than $10,000")
+    assert data["assistantMessage"] is None
+    assert data["qualification"]["quickReplies"] == []
+    assert data["conversation"]["status"] == "assigned"
+    assert [m["sender"] for m in data["conversation"]["messages"]] == ["ai", "agent", "user"]
+    assert data["conversation"]["messages"][1]["content"] == reply
+    assert data["conversation"]["messages"][1]["senderName"]
 
 
 @requires_db
@@ -464,6 +506,24 @@ async def test_failure_report_finds_the_right_workflow(client: AsyncClient, db_s
         (await db_session.execute(select(Workflow.slug, Workflow.failure_count))).tuples().all()
     )
     assert counts == {"lead-capture": 1, "hot-lead-alert": 0}
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_executions_name_their_lead(client: AsyncClient, db_session, auth_headers):
+    lead = _lead()
+    workflow = Workflow(slug="lead-capture", name="Lead Capture", description="", status="active")
+    db_session.add_all([lead, workflow])
+    await db_session.flush()
+    db_session.add_all(
+        WorkflowExecution(workflow_id=workflow.id, lead_id=lead_id, status="Success")
+        for lead_id in (lead.id, None)
+    )
+    await db_session.commit()
+    response = await client.get("/api/v1/automations/executions", headers=auth_headers)
+    assert response.status_code == 200, response.text
+    names = {row["relatedLeadName"] for row in response.json()}
+    assert names == {f"{lead.first_name} {lead.last_name}", None}
 
 
 def test_events_leave_within_the_configured_delay():
