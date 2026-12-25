@@ -137,6 +137,7 @@ export function AppointmentsPage() {
       date: appt.date,
       time: appt.time,
       duration: appt.duration,
+      timezone: appt.timezone,
       details: appt.notes || appt.meetingLink,
       location: appt.meetingLink,
     });

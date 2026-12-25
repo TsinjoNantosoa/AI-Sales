@@ -251,14 +251,15 @@ export interface DashboardOverview {
   pipelineValue: number;
   averageResponseTimeSeconds: number;
   avgResponseTime: string;
+  /** Last 30 days against the 30 before, in %; null when there is nothing to compare with. */
   changes: {
-    totalLeads: number;
-    newLeads: number;
-    qualifiedLeads: number;
-    hotLeads: number;
-    meetingsBooked: number;
-    conversionRate: number;
-    pipelineValue: number;
+    totalLeads: number | null;
+    newLeads: number | null;
+    qualifiedLeads: number | null;
+    hotLeads: number | null;
+    meetingsBooked: number | null;
+    conversionRate: number | null;
+    pipelineValue: number | null;
   };
 }
 

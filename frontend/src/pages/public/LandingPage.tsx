@@ -66,6 +66,7 @@ export function LandingPage() {
           <Link to="/" className="shrink-0 min-w-0">
             <BrandLogo
               variant="full"
+              followTheme
               size="sm"
               constrain="height"
               className="h-[42px] max-w-[200px]"
@@ -116,7 +117,7 @@ export function LandingPage() {
               </Button>
             </Link>
             <Link to="/login" className="w-full sm:w-auto">
-              <Button size="lg" variant="outline" className="w-full sm:w-auto text-base px-6 sm:px-8 border-white/30 text-white hover:bg-white/10 gap-2">
+              <Button size="lg" variant="outline" className="w-full sm:w-auto text-base px-6 sm:px-8 bg-transparent border-white/30 text-white hover:bg-white/10 hover:text-white gap-2">
                 {t("landing.openCrmDemo")}
               </Button>
             </Link>
@@ -301,7 +302,7 @@ export function LandingPage() {
               </Button>
             </Link>
             <Link to="/login" className="w-full sm:w-auto">
-              <Button size="lg" variant="outline" className="w-full sm:w-auto border-white/40 text-white hover:bg-white/10 px-6 sm:px-8">
+              <Button size="lg" variant="outline" className="w-full sm:w-auto bg-transparent border-white/40 text-white hover:bg-white/10 hover:text-white px-6 sm:px-8">
                 {t("landing.openCrmDemo")}
               </Button>
             </Link>
@@ -313,7 +314,7 @@ export function LandingPage() {
         <div className="max-w-6xl mx-auto flex flex-col gap-6 sm:gap-4">
           <div className="flex flex-col sm:flex-row items-center sm:justify-between gap-4">
             <Link to="/" className="shrink-0">
-              <BrandLogo variant="full" size="sm" className="w-[168px] max-w-[168px]" />
+              <BrandLogo variant="full" followTheme size="sm" className="w-[168px] max-w-[168px]" />
             </Link>
             <nav className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm text-muted-foreground">
               <a href="#how-it-works" className="hover:text-foreground transition-colors">{t("landing.footerProduct")}</a>

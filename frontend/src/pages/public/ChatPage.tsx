@@ -1,52 +1,20 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Send, User, Loader2, Gauge, ArrowLeft, Calendar } from "lucide-react";
 import { BrandMark } from "@/components/common/BrandMark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { conversationService } from "@/services/conversationService";
-import { leadService } from "@/services/leadService";
-import { publicService } from "@/services/publicService";
-import { USE_MOCKS } from "@/lib/constants";
-import { getPublicLeadId, getPublicSession } from "@/lib/publicSession";
-import type { Lead } from "@/types";
+import { chatService, type ChatSession } from "@/services/chatService";
+import { QUESTIONS, isBookingRequest } from "@/lib/qualificationFlow";
+import { getPublicLeadId } from "@/lib/publicSession";
 import { toast } from "sonner";
 
 interface ChatMessage {
   id: string;
   content: string;
   sender: "user" | "ai";
-  timestamp: Date;
-  quickReplies?: string[];
 }
-
-const QUALIFICATION_FLOW = [
-  {
-    message: "Hello! I'm Ava, your AI Sales Assistant.\nI'll help qualify your project. What brings you here today?",
-    quickReplies: ["I need AI automation", "I need a CRM integration", "I want to book a meeting", "I have a question"],
-  },
-  {
-    message: "Great choice! What specific business process would you like to automate or improve?",
-    quickReplies: ["Lead qualification", "Follow-up emails", "Calendar booking", "Data entry"],
-  },
-  {
-    message: "Which tools are you currently using in your business?",
-    quickReplies: ["HubSpot", "Salesforce", "Google Workspace", "None / Manual"],
-  },
-  {
-    message: "What is your estimated budget for this project?",
-    quickReplies: ["Less than $1,000", "$1,000 – $3,000", "$3,000 – $5,000", "$5,000 – $10,000", "More than $10,000"],
-  },
-  {
-    message: "When would you like to get started?",
-    quickReplies: ["Immediately", "Within 30 days", "Within 3 months"],
-  },
-  {
-    message: "Are you the final decision-maker for this project?",
-    quickReplies: ["Yes, I decide", "No, I need approval", "It's a team decision"],
-  },
-];
 
 export function ChatPage() {
   const [params] = useSearchParams();
@@ -54,169 +22,64 @@ export function ChatPage() {
   const leadId =
     params.get("leadId") || getPublicLeadId() || sessionStorage.getItem("publicLeadId") || "";
 
-  const [lead, setLead] = useState<Lead | null>(null);
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [flowStep, setFlowStep] = useState(0);
+  const [session, setSession] = useState<ChatSession | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
-  const [score, setScore] = useState(0);
-  const [qualified, setQualified] = useState(false);
   const [loading, setLoading] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const bootstrap = useCallback(async () => {
+  const lead = session?.lead ?? null;
+  const score = lead?.score ?? 0;
+  const quickReplies = session?.quickReplies ?? [];
+  const canBook = lead?.temperature === "HOT" || (session?.step ?? 0) >= QUESTIONS.length;
+
+  useEffect(() => {
     if (!leadId) {
       setLoading(false);
       return;
     }
-    try {
-      if (!USE_MOCKS) {
-        const session = getPublicSession();
-        if (!session?.publicToken) {
-          throw new Error("Missing public session");
-        }
-        const [l, conv] = await Promise.all([
-          publicService.getLead(leadId),
-          publicService.getOrCreateConversation(leadId),
-        ]);
-        setLead(l);
-        setConversationId(conv.id);
-        setScore(l.score);
-        setQualified(l.score >= 70);
-        setMessages([
-          {
-            id: "welcome",
-            content: `Hi ${l.firstName}! I'm Ava, your AI Sales Assistant.\nI'll help qualify your project for ${l.companyName}. What brings you here today?`,
-            sender: "ai",
-            timestamp: new Date(),
-            quickReplies: QUALIFICATION_FLOW[0].quickReplies,
-          },
-        ]);
-      } else {
-        const [l, conv] = await Promise.all([
-          leadService.getLead(leadId),
-          conversationService.getOrCreateForLead(leadId),
-        ]);
-        setLead(l);
-        setConversationId(conv.id);
-        setScore(l.score);
-        setQualified(l.score >= 70);
-        setMessages([
-          {
-            id: "welcome",
-            content: `Hi ${l.firstName}! I'm Ava, your AI Sales Assistant.\nI'll help qualify your project for ${l.companyName}. What brings you here today?`,
-            sender: "ai",
-            timestamp: new Date(),
-            quickReplies: QUALIFICATION_FLOW[0].quickReplies,
-          },
-        ]);
-        await conversationService.sendMessage(conv.id, QUALIFICATION_FLOW[0].message, "ai");
-      }
-    } catch {
-      toast.error("Lead not found. Please submit a demo request first.");
-    } finally {
-      setLoading(false);
-    }
+    let active = true;
+    chatService
+      .open(leadId)
+      .then((opened) => {
+        if (!active) return;
+        setSession(opened);
+        setMessages(
+          opened.messages.map((m) => ({
+            id: m.id,
+            content: m.content,
+            sender: m.sender === "user" ? "user" : "ai",
+          }))
+        );
+      })
+      .catch(() => {
+        if (active) toast.error("Lead not found. Please submit a demo request first.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [leadId]);
-
-  useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
 
   const sendMessage = async (text: string) => {
-    if (!text.trim() || !conversationId || !leadId) return;
+    const content = text.trim();
+    if (!content || !session || isTyping) return;
 
-    const userMsg: ChatMessage = {
-      id: Date.now().toString(),
-      content: text,
-      sender: "user",
-      timestamp: new Date(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => [...prev, { id: crypto.randomUUID(), content, sender: "user" }]);
     setInput("");
     setIsTyping(true);
-
     try {
-      const nextStep = Math.min(flowStep + 1, QUALIFICATION_FLOW.length);
-
-      if (!USE_MOCKS) {
-        const result = await publicService.qualify(conversationId, nextStep, text, leadId);
-        setScore(result.qualification.score);
-        setLead(result.lead);
-        setFlowStep(nextStep);
-
-        let aiContent = result.assistantMessage.content;
-        let quickReplies: string[] | undefined;
-
-        if (result.qualification.score >= 70 || nextStep >= QUALIFICATION_FLOW.length) {
-          setQualified(true);
-          aiContent = `Based on our conversation, I've calculated your lead profile:\n\nLead Score: ${result.qualification.score}/100 — ${result.qualification.temperature} Lead\n\nYou're a strong fit. Would you like to book a discovery call?`;
-          quickReplies = ["Yes, book a meeting!", "Send me more info", "Not right now"];
-        } else {
-          const step = QUALIFICATION_FLOW[Math.min(nextStep, QUALIFICATION_FLOW.length - 1)];
-          aiContent = step.message;
-          quickReplies = step.quickReplies;
-        }
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            content: aiContent,
-            sender: "ai",
-            timestamp: new Date(),
-            quickReplies,
-          },
-        ]);
-
-        if (result.qualification.temperature === "HOT" && result.qualification.score >= 70) {
-          toast.success("You're now a hot lead — booking recommended!");
-        }
-        return;
-      }
-
-      const result = await conversationService.applyQualification(
-        leadId,
-        conversationId,
-        nextStep,
-        text
-      );
-      setScore(result.score);
-      setLead(result.lead);
-      setFlowStep(nextStep);
-
-      let aiContent: string;
-      let quickReplies: string[] | undefined;
-
-      if (result.score >= 70 || nextStep >= QUALIFICATION_FLOW.length) {
-        setQualified(true);
-        aiContent = `Based on our conversation, I've calculated your lead profile:\n\nLead Score: ${result.score}/100 — ${result.temperature} Lead\n\nYou're a strong fit. Would you like to book a discovery call?`;
-        quickReplies = ["Yes, book a meeting!", "Send me more info", "Not right now"];
-        await conversationService.sendMessage(conversationId, aiContent, "ai");
-      } else {
-        const step = QUALIFICATION_FLOW[Math.min(nextStep, QUALIFICATION_FLOW.length - 1)];
-        aiContent = step.message;
-        quickReplies = step.quickReplies;
-        await conversationService.sendMessage(conversationId, aiContent, "ai");
-      }
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: (Date.now() + 1).toString(),
-          content: aiContent,
-          sender: "ai",
-          timestamp: new Date(),
-          quickReplies,
-        },
-      ]);
-
-      if (result.becameHot) {
+      const turn = await chatService.answer(session, content);
+      setMessages((prev) => [...prev, { id: crypto.randomUUID(), content: turn.reply, sender: "ai" }]);
+      setSession({ ...session, lead: turn.lead, step: turn.step, quickReplies: turn.quickReplies });
+      if (turn.lead.temperature === "HOT" && session.lead.temperature !== "HOT") {
         toast.success("You're now a hot lead — booking recommended!");
       }
     } catch (err) {
@@ -227,7 +90,7 @@ export function ChatPage() {
   };
 
   const handleQuickReply = (reply: string) => {
-    if (reply.toLowerCase().includes("book")) {
+    if (isBookingRequest(reply)) {
       navigate(`/book?leadId=${leadId}`);
       return;
     }
@@ -255,12 +118,12 @@ export function ChatPage() {
   }
 
   return (
-    <div className="min-h-screen bg-muted/30 flex flex-col">
+    <div className="h-[100dvh] bg-muted/30 flex flex-col">
       <header className="border-b bg-card px-4 py-3 flex items-center gap-3">
         <Link to="/" className="text-muted-foreground hover:text-foreground">
           <ArrowLeft className="h-5 w-5" />
         </Link>
-        <div className="h-9 w-9 rounded-full bg-primary flex items-center justify-center overflow-hidden p-1">
+        <div className="h-9 w-9 rounded-full bg-slate-900 flex items-center justify-center overflow-hidden p-1">
           <BrandMark size="sm" className="h-5 w-5" />
         </div>
         <div className="flex-1 min-w-0">
@@ -269,7 +132,7 @@ export function ChatPage() {
             {lead ? `${lead.firstName} ${lead.lastName} · ${lead.companyName}` : "Qualification chat"}
           </p>
         </div>
-        {qualified && (
+        {canBook && (
           <Button size="sm" onClick={() => navigate(`/book?leadId=${leadId}`)}>
             <Calendar className="h-4 w-4 mr-1" /> Book
           </Button>
@@ -295,7 +158,7 @@ export function ChatPage() {
               <div className={cn("flex items-end gap-2", msg.sender === "user" ? "flex-row-reverse" : "flex-row")}>
                 <div className={cn(
                   "h-7 w-7 rounded-full flex items-center justify-center shrink-0 overflow-hidden",
-                  msg.sender === "ai" ? "bg-primary p-0.5" : "bg-muted"
+                  msg.sender === "ai" ? "bg-slate-900 p-0.5" : "bg-muted"
                 )}>
                   {msg.sender === "ai" ? (
                     <BrandMark size="sm" className="h-4 w-4" />
@@ -310,9 +173,9 @@ export function ChatPage() {
                   {msg.content}
                 </div>
               </div>
-              {msg.quickReplies && msg === messages[messages.length - 1] && (
+              {msg.sender === "ai" && quickReplies.length > 0 && !isTyping && msg === messages[messages.length - 1] && (
                 <div className="flex flex-wrap gap-1.5 mt-2 ml-9">
-                  {msg.quickReplies.map((reply) => (
+                  {quickReplies.map((reply) => (
                     <button
                       key={reply}
                       type="button"

@@ -291,7 +291,7 @@ export function LeadDetailPage() {
                 {lead.needDescription && (
                   <div className="mt-4 pt-4 border-t border-border">
                     <span className="text-xs text-muted-foreground">Need Description</span>
-                    <p className="text-sm mt-1 leading-relaxed">{lead.needDescription}</p>
+                    <p className="text-sm mt-1 leading-relaxed whitespace-pre-line">{lead.needDescription}</p>
                   </div>
                 )}
               </div>

@@ -7,14 +7,14 @@ import { Info } from "lucide-react";
 interface KpiCardProps {
   title: string;
   value: string | number;
-  change?: number;
+  change?: number | null;
   icon: LucideIcon;
   iconColor?: string;
   tooltip?: string;
 }
 
 export function KpiCard({ title, value, change, icon: Icon, iconColor = "bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400", tooltip }: KpiCardProps) {
-  const isPositive = change !== undefined && change > 0;
+  const isPositive = change != null && change > 0;
   const isNeutral = change === 0;
 
   return (
@@ -42,7 +42,7 @@ export function KpiCard({ title, value, change, icon: Icon, iconColor = "bg-blue
       </p>
       <p className="text-xs sm:text-sm text-muted-foreground mb-2 sm:mb-3 truncate">{title}</p>
 
-      {change !== undefined && (
+      {change != null && (
         <div className={cn(
           "inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full",
           isNeutral

@@ -7,6 +7,7 @@ import { PageLoader } from "@/components/common/LoadingSpinner";
 import { analyticsService } from "@/services/analyticsService";
 import { queryKeys } from "@/lib/queryKeys";
 import { useAuthStore } from "@/stores/authStore";
+import { cumulativeFunnel } from "@/lib/funnel";
 import { cn } from "@/lib/utils";
 import { Bot, Workflow } from "lucide-react";
 import type { AnalyticsData } from "@/types";
@@ -28,7 +29,7 @@ export function AnalyticsPage() {
   if (isLoading) return <PageLoader />;
   if (!analytics) return null;
 
-  const funnel = analytics.funnel;
+  const funnel = cumulativeFunnel(analytics.funnel);
   const maxFunnel = funnel[0]?.count || 1;
   const avgTimeByStage = analytics.avgTimeByStage ?? [];
   const ai = analytics.aiPerformance ?? {
@@ -88,7 +89,8 @@ export function AnalyticsPage() {
       <div className="grid md:grid-cols-2 gap-4">
         {/* Conversion Funnel */}
         <div className="bg-card border border-border rounded-xl p-5">
-          <h3 className="font-semibold mb-4">Conversion Funnel</h3>
+          <h3 className="font-semibold">Conversion Funnel</h3>
+          <p className="text-xs text-muted-foreground mb-4">Leads that reached each stage</p>
           <div className="space-y-2">
             {funnel.map((stage, i) => (
               <div key={stage.status}>
@@ -164,20 +166,22 @@ export function AnalyticsPage() {
       </div>
 
       {/* Average Time by Stage */}
-      <div className="bg-card border border-border rounded-xl p-5">
-        <h3 className="font-semibold mb-4">Average Time by Stage (days)</h3>
-        <ResponsiveContainer width="100%" height={200}>
-          <BarChart data={avgTimeByStage} barSize={32}>
-            <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-            <XAxis dataKey="stage" tick={{ fontSize: 9 }} stroke="hsl(var(--muted-foreground))" />
-            <YAxis tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit="d" />
-            <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: 12 }} formatter={(v: number) => [`${v} days`]} />
-            <Bar dataKey="days" fill="#3b82f6" radius={[4, 4, 0, 0]}>
-              {avgTimeByStage.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      {avgTimeByStage.length > 0 && (
+        <div className="bg-card border border-border rounded-xl p-5">
+          <h3 className="font-semibold mb-4">Average Time by Stage (days)</h3>
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={avgTimeByStage} barSize={32}>
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+              <XAxis dataKey="stage" tick={{ fontSize: 9 }} stroke="hsl(var(--muted-foreground))" />
+              <YAxis tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit="d" />
+              <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px", fontSize: 12 }} formatter={(v: number) => [`${v} days`]} />
+              <Bar dataKey="days" fill="#3b82f6" radius={[4, 4, 0, 0]}>
+                {avgTimeByStage.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
 
       {/* AI & Automation Performance */}
       <div className="grid md:grid-cols-2 gap-4">

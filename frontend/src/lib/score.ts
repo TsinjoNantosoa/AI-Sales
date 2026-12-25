@@ -28,11 +28,12 @@ export function computeLeadScore(lead: Partial<Lead> & {
   const timeline = (lead.timeline ?? "").toLowerCase();
   if (timeline.includes("immediately")) urgency = 20;
   else if (timeline.includes("30")) urgency = 16;
-  else if (timeline.includes("3 month")) urgency = 10;
+  else if (timeline.includes("3 month") && !timeline.includes("more than")) urgency = 10;
 
   let serviceFit = 10;
   const interest = (lead.serviceInterest ?? "").toLowerCase();
-  if (interest.includes("ai") || interest.includes("automation") || interest.includes("rag")) {
+  // Whole words: "maintenance" or "email" must not count as "AI"
+  if (interest.includes("automation") || /\b(ai|ia|rag)\b/.test(interest)) {
     serviceFit = 18;
   } else if (interest) {
     serviceFit = 14;
@@ -40,8 +41,9 @@ export function computeLeadScore(lead: Partial<Lead> & {
 
   let decisionAuthority = 8;
   const auth = (lead.decisionAuthority ?? "").toLowerCase();
-  if (auth.includes("yes") || auth.includes("decide")) decisionAuthority = 15;
-  else if (auth.includes("team")) decisionAuthority = 10;
+  if (auth.includes("team")) decisionAuthority = 10;
+  else if (/\b(no|not|don['’]?t|cannot|can['’]?t|non|pas)\b/.test(auth)) decisionAuthority = 8;
+  else if (/\byes\b|\boui\b|decide|décide|decision[- ]maker|décideur/.test(auth)) decisionAuthority = 15;
 
   let companySize = 8;
   const size = lead.companySize ?? "";
@@ -75,11 +77,16 @@ export function computeLeadScore(lead: Partial<Lead> & {
   };
 }
 
+/** The lower bound identifies the range: "$1,000 – $3,000" also contains "$3,000". */
 export function parseBudgetRange(label: string): { budgetMin?: number; budgetMax?: number; estimatedValue?: number } {
-  if (label.includes("More than $10,000")) return { budgetMin: 10000, budgetMax: 25000, estimatedValue: 15000 };
-  if (label.includes("$5,000")) return { budgetMin: 5000, budgetMax: 10000, estimatedValue: 7500 };
-  if (label.includes("$3,000")) return { budgetMin: 3000, budgetMax: 5000, estimatedValue: 4000 };
-  if (label.includes("$1,000")) return { budgetMin: 1000, budgetMax: 3000, estimatedValue: 2000 };
-  if (label.includes("Less than")) return { budgetMin: 0, budgetMax: 1000, estimatedValue: 800 };
-  return {};
+  const text = label.toLowerCase();
+  const amount = /[$€]\s?(\d[\d,]*)|\b(\d[\d,]{3,})/.exec(text);
+  if (!amount) return {};
+  const first = Number((amount[1] ?? amount[2]).replace(/,/g, ""));
+  if (text.includes("less than")) return { budgetMin: 0, budgetMax: 1000, estimatedValue: 800 };
+  if (first >= 10000) return { budgetMin: 10000, budgetMax: 25000, estimatedValue: 15000 };
+  if (first >= 5000) return { budgetMin: 5000, budgetMax: 10000, estimatedValue: 7500 };
+  if (first >= 3000) return { budgetMin: 3000, budgetMax: 5000, estimatedValue: 4000 };
+  if (first >= 1000) return { budgetMin: 1000, budgetMax: 3000, estimatedValue: 2000 };
+  return { budgetMin: 0, budgetMax: 1000, estimatedValue: 800 };
 }

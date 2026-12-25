@@ -17,7 +17,7 @@ import { appointmentService } from "@/services/appointmentService";
 import { teamService } from "@/services/teamService";
 import { queryKeys } from "@/lib/queryKeys";
 import { useAuthStore } from "@/stores/authStore";
-import { formatCurrency, formatDate, timeAgo } from "@/lib/utils";
+import { cn, formatCurrency, formatDate, timeAgo } from "@/lib/utils";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/hooks/useTranslation";
@@ -98,10 +98,10 @@ export function DashboardPage() {
       {/* ── KPI Cards ── */}
       <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <KpiCard title={t("dashboard.totalLeads")} value={overview.totalLeads} change={overview.changes.totalLeads} icon={Users} iconColor="bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400" tooltip="All leads across all statuses" />
-        <KpiCard title={t("dashboard.newLeads")} value={overview.newLeads} change={overview.changes.newLeads} icon={UserPlus} iconColor="bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400" tooltip="Leads created in the last 7 days" />
-        <KpiCard title={t("dashboard.qualifiedLeads")} value={overview.qualifiedLeads} change={overview.changes.qualifiedLeads} icon={TrendingUp} iconColor="bg-purple-50 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400" tooltip="Leads with score ≥ 60" />
+        <KpiCard title={t("dashboard.newLeads")} value={overview.newLeads} change={overview.changes.newLeads} icon={UserPlus} iconColor="bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400" tooltip="Leads not contacted yet" />
+        <KpiCard title={t("dashboard.qualifiedLeads")} value={overview.qualifiedLeads} change={overview.changes.qualifiedLeads} icon={TrendingUp} iconColor="bg-purple-50 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400" tooltip="Leads qualified, or further in the pipeline" />
         <KpiCard title={t("dashboard.hotLeads")} value={overview.hotLeads} change={overview.changes.hotLeads} icon={Flame} iconColor="bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400" tooltip="Leads with score ≥ 70" />
-        <KpiCard title={t("dashboard.meetingsBooked")} value={overview.meetingsBooked} change={overview.changes.meetingsBooked} icon={Calendar} iconColor="bg-orange-50 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400" tooltip="Meetings booked this month" />
+        <KpiCard title={t("dashboard.meetingsBooked")} value={overview.meetingsBooked} change={overview.changes.meetingsBooked} icon={Calendar} iconColor="bg-orange-50 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400" tooltip="Meetings booked, cancelled ones excluded" />
         <KpiCard title={t("dashboard.conversionRate")} value={`${overview.conversionRate}%`} change={overview.changes.conversionRate} icon={Target} iconColor="bg-teal-50 text-teal-600 dark:bg-teal-900/20 dark:text-teal-400" tooltip="Leads converted to won deals" />
         <KpiCard title={t("dashboard.pipelineValue")} value={formatCurrency(overview.pipelineValue)} change={overview.changes.pipelineValue} icon={DollarSign} iconColor="bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400" tooltip="Total estimated pipeline value" />
         <KpiCard title={t("dashboard.avgResponseTime")} value={overview.avgResponseTime} icon={Clock} iconColor="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400" tooltip="Average AI first-response time" />
@@ -116,7 +116,19 @@ export function DashboardPage() {
               <h3 className="text-sm font-semibold text-foreground">Lead Generation</h3>
               <p className="text-xs text-muted-foreground mt-0.5">New leads · last 30 days</p>
             </div>
-            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-0.5 rounded-full">↑ +{overview.changes.newLeads.toFixed(1)}%</span>
+            {overview.changes.totalLeads != null && (
+              <span
+                className={cn(
+                  "text-xs font-medium px-2 py-0.5 rounded-full",
+                  overview.changes.totalLeads < 0
+                    ? "text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20"
+                    : "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20"
+                )}
+              >
+                {overview.changes.totalLeads < 0 ? "↓ " : "↑ +"}
+                {overview.changes.totalLeads.toFixed(1)}%
+              </span>
+            )}
           </div>
           {loadingTS ? (
             <div className="h-44 bg-muted/30 rounded-lg animate-pulse" />

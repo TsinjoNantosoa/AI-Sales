@@ -75,18 +75,22 @@ export const appointmentService = {
     await apiClient.delete(`/appointments/${id}`);
   },
 
-  async getAvailableSlots(date: string, userId: string): Promise<string[]> {
+  async getAvailableSlots(date: string, userId: string, duration = 30): Promise<string[]> {
     if (USE_MOCKS) {
       await delay(200);
-      const taken = getDatabase()
+      const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+      const busy = getDatabase()
         .appointments.filter((a) => a.date === date && a.status !== "Cancelled" && a.assignedUserId === userId)
-        .map((a) => a.time);
+        .map((a) => [minutes(a.time), minutes(a.time) + a.duration]);
       const allSlots = [
         "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
         "13:00", "13:30", "14:00", "14:30", "15:00", "15:30", "16:00", "16:30", "17:00",
       ];
-      return allSlots.filter((s) => !taken.includes(s));
+      return allSlots.filter((slot) => {
+        const start = minutes(slot);
+        return busy.every(([from, to]) => start + duration <= from || start >= to);
+      });
     }
-    return apiClient.get("/calendar/slots", { params: { date, userId } });
+    return apiClient.get("/calendar/slots", { params: { date, userId, duration } });
   },
 };

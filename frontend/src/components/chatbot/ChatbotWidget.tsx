@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { BrandMark } from "@/components/common/BrandMark";
 import { cn } from "@/lib/utils";
+import { BOOK_REPLY, CLOSING_REPLIES, INFO_REPLY, QUESTIONS, isBookingRequest } from "@/lib/qualificationFlow";
 
 interface ChatMessage {
   id: string;
@@ -19,36 +20,17 @@ const QUALIFICATION_FLOW = [
     message: "Hello! I'm Ava, your AI Sales Assistant.\nHow can I help you today?",
     quickReplies: ["Automate lead qualification", "Connect my CRM", "Book a meeting", "Ask a question"],
   },
-  {
-    message: "Great choice! What specific business process would you like to automate or improve?",
-    quickReplies: ["Lead qualification", "Follow-up emails", "Calendar booking", "Data entry"],
-  },
-  {
-    message: "Which tools are you currently using in your business?",
-    quickReplies: ["HubSpot", "Salesforce", "Google Workspace", "None / Manual"],
-  },
-  {
-    message: "What is your estimated budget for this project?",
-    quickReplies: ["Less than $1,000", "$1,000 – $3,000", "$3,000 – $5,000", "$5,000 – $10,000", "More than $10,000"],
-  },
-  {
-    message: "When would you like to get started?",
-    quickReplies: ["Immediately", "Within 30 days", "Within 3 months"],
-  },
-  {
-    message: "Are you the final decision-maker for this project?",
-    quickReplies: ["Yes, I decide", "No, I need approval", "It's a team decision"],
-  },
+  ...QUESTIONS.slice(1),
   {
     message: "Based on our conversation, I recommend booking a discovery call with our team.",
-    quickReplies: ["Yes, book a meeting!", "Send me more info", "Not right now"],
+    quickReplies: CLOSING_REPLIES,
   },
 ];
 
 function TypingIndicator() {
   return (
     <div className="flex items-end gap-2">
-      <div className="h-6 w-6 rounded-full bg-primary flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+      <div className="h-6 w-6 rounded-full bg-slate-900 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
         <BrandMark size="sm" className="h-4 w-4" priority />
       </div>
       <div className="bg-muted rounded-2xl rounded-bl-sm px-4 py-3 flex items-center gap-1">
@@ -85,8 +67,12 @@ export function ChatbotWidget() {
 
   const goToChatOrBook = (text: string) => {
     const leadId = sessionStorage.getItem("publicLeadId");
-    if (text.toLowerCase().includes("book") || text.toLowerCase().includes("meeting")) {
+    if (isBookingRequest(text)) {
       navigate(leadId ? `/book?leadId=${leadId}` : "/book");
+      return true;
+    }
+    if (text === INFO_REPLY) {
+      navigate("/request-demo");
       return true;
     }
     return false;
@@ -113,7 +99,10 @@ export function ChatbotWidget() {
     await new Promise((r) => setTimeout(r, 700));
     setIsTyping(false);
 
-    const step = QUALIFICATION_FLOW[nextStep];
+    const step =
+      flowStep === QUALIFICATION_FLOW.length - 1
+        ? { message: "No problem. I'm here whenever you need me.", quickReplies: [BOOK_REPLY] }
+        : QUALIFICATION_FLOW[nextStep];
     setMessages((prev) => [
       ...prev,
       {
@@ -149,7 +138,7 @@ export function ChatbotWidget() {
             ]);
             setQualificationProgress(10);
           }}
-          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 h-14 w-14 rounded-full bg-primary text-white shadow-lg flex items-center justify-center hover:bg-primary/90 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 h-14 w-14 rounded-full bg-slate-900 text-white shadow-lg ring-1 ring-white/20 flex items-center justify-center hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           <BrandMark size="md" className="h-6 w-6" priority />
           <span className="absolute -top-0.5 -right-0.5 h-3 w-3 bg-emerald-500 rounded-full border-2 border-background" aria-hidden="true" />
@@ -219,7 +208,7 @@ export function ChatbotWidget() {
                   <div key={msg.id}>
                     <div className={cn("flex items-end gap-2", msg.sender === "user" ? "flex-row-reverse" : "flex-row")}>
                       {msg.sender === "ai" ? (
-                        <div className="h-6 w-6 rounded-full bg-primary flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                        <div className="h-6 w-6 rounded-full bg-slate-900 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
                           <BrandMark size="sm" className="h-4 w-4" priority />
                         </div>
                       ) : (

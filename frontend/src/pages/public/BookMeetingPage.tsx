@@ -10,11 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn, formatDate } from "@/lib/utils";
-import { format, addDays, startOfToday, isSameDay } from "date-fns";
+import { format, addDays, startOfToday, startOfWeek, isSameDay } from "date-fns";
 import { appointmentService } from "@/services/appointmentService";
 import { leadService } from "@/services/leadService";
-import { publicService } from "@/services/publicService";
-import { getGoogleCalendarUrl } from "@/lib/calendar";
+import { publicService, type PublicBookingInfo } from "@/services/publicService";
+import { getGoogleCalendarUrl, timeZoneName } from "@/lib/calendar";
 import { DEFAULT_ASSIGNEE_ID, USE_MOCKS } from "@/lib/constants";
 import { getPublicLeadId, getPublicSession } from "@/lib/publicSession";
 import { teamService } from "@/services/teamService";
@@ -26,6 +26,14 @@ const MEETING_TYPES = [
   { id: "discovery", label: "30-minute Discovery Call", duration: 30, type: "30-minute discovery call" as const },
   { id: "technical", label: "60-minute Technical Consultation", duration: 60, type: "60-minute technical consultation" as const },
 ];
+
+const DAYS_IN_VIEW = 21;
+
+/** "SALES_MANAGER" → "Sales manager" */
+const roleLabel = (role: string) => {
+  const words = role.replace(/_/g, " ").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 
 const formSchema = z.object({
   firstName: z.string().min(1, "Required"),
@@ -46,6 +54,12 @@ export function BookMeetingPage() {
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [slots, setSlots] = useState<string[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [host, setHost] = useState<PublicBookingInfo>({
+    salespersonName: "",
+    salespersonRole: "Sales team",
+    timezone: "America/New_York",
+  });
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
@@ -57,8 +71,12 @@ export function BookMeetingPage() {
     defaultValues: { firstName: "", lastName: "", email: "", company: "", notes: "" },
   });
 
-  const today = startOfToday();
-  const daysInView = Array.from({ length: 14 }, (_, i) => addDays(today, i + 1 + weekOffset * 7));
+  // Whole weeks from Monday, so that each date stands under its own weekday
+  const tomorrow = addDays(startOfToday(), 1);
+  const firstDay = addDays(startOfWeek(tomorrow, { weekStartsOn: 1 }), weekOffset * 7);
+  const daysInView = Array.from({ length: DAYS_IN_VIEW }, (_, i) => addDays(firstDay, i));
+  const months = [...new Set([daysInView[0], daysInView[DAYS_IN_VIEW - 1]].map((d) => format(d, "MMMM yyyy")))];
+  const zone = timeZoneName(host.timezone, selectedDate ?? undefined);
 
   useEffect(() => {
     if (!leadIdParam) return;
@@ -79,18 +97,43 @@ export function BookMeetingPage() {
       .catch(() => undefined);
   }, [leadIdParam, form]);
 
+  const assigneeId = lead?.assignedUserId || DEFAULT_ASSIGNEE_ID;
+
   useEffect(() => {
-    if (!selectedDate) return;
-    const dateStr = format(selectedDate, "yyyy-MM-dd");
     if (USE_MOCKS) {
-      void appointmentService.getAvailableSlots(dateStr, DEFAULT_ASSIGNEE_ID).then(setSlots);
-    } else {
-      void publicService
-        .getSlots(dateStr, lead?.assignedUserId)
-        .then(setSlots)
-        .catch(() => setSlots([]));
+      void teamService
+        .getUser(assigneeId)
+        .then((u) =>
+          setHost((h) => ({
+            ...h,
+            salespersonName: `${u.firstName} ${u.lastName}`,
+            salespersonRole: roleLabel(u.role),
+          }))
+        )
+        .catch(() => undefined);
+    } else if (getPublicSession()?.publicToken) {
+      void publicService.getBookingInfo().then(setHost).catch(() => undefined);
     }
-  }, [selectedDate, lead?.assignedUserId]);
+  }, [assigneeId]);
+
+  const duration = selectedType?.duration;
+  useEffect(() => {
+    if (!selectedDate || !duration) return;
+    let active = true;
+    const dateStr = format(selectedDate, "yyyy-MM-dd");
+    setSlots([]);
+    setLoadingSlots(true);
+    const request = USE_MOCKS
+      ? appointmentService.getAvailableSlots(dateStr, assigneeId, duration)
+      : publicService.getSlots(dateStr, duration);
+    request
+      .then((available) => active && setSlots(available))
+      .catch(() => active && toast.error("The available times could not be loaded."))
+      .finally(() => active && setLoadingSlots(false));
+    return () => {
+      active = false;
+    };
+  }, [selectedDate, duration, assigneeId]);
 
   const handleConfirm = form.handleSubmit(async (values) => {
     if (!selectedDate || !selectedSlot || !selectedType) return;
@@ -107,22 +150,7 @@ export function BookMeetingPage() {
           activeLead = await publicService.getLead(leadIdParam);
           setLead(activeLead);
         }
-        if (!activeLead) {
-          const created = await publicService.createLead({
-            firstName: values.firstName,
-            lastName: values.lastName,
-            companyName: values.company || "Unknown",
-            email: values.email,
-            country: "Unknown",
-            source: "Website",
-            serviceInterest: "Other",
-            needDescription: values.notes || "Booked via public calendar",
-            consentGiven: true,
-            status: "NEW",
-          });
-          activeLead = created.lead;
-          setLead(activeLead);
-        }
+        if (!activeLead) throw new Error("Submit a demo request before booking a meeting.");
 
         const appt = await publicService.createAppointment(
           {
@@ -130,21 +158,18 @@ export function BookMeetingPage() {
             leadName: `${values.firstName} ${values.lastName}`,
             leadCompany: values.company || activeLead.companyName,
             leadEmail: values.email,
-            ...(activeLead.assignedUserId
-              ? { assignedUserId: activeLead.assignedUserId }
-              : {}),
-            salespersonName: "Sales Team",
+            salespersonName: host.salespersonName,
             date: dateStr,
             time: selectedSlot,
             duration: selectedType.duration,
-            timezone: "America/New_York",
+            timezone: host.timezone,
             type: selectedType.type,
             status: "Confirmed",
             meetingLink: `https://meet.google.com/ais-${activeLead.id.slice(-6)}`,
             notes: values.notes,
             googleMeet: true,
           },
-          `book-${activeLead.id}-${dateStr}-${selectedSlot}`
+          `book-${activeLead.id}-${dateStr}-${selectedSlot}-${selectedType.duration}`
         );
         setAppointment(appt);
         setConfirmed(true);
@@ -170,20 +195,17 @@ export function BookMeetingPage() {
         setLead(activeLead);
       }
 
-      const assignee = await teamService
-        .getUser(activeLead.assignedUserId || DEFAULT_ASSIGNEE_ID)
-        .catch(() => null);
       const appt = await appointmentService.createAppointment({
         leadId: activeLead.id,
         leadName: `${values.firstName} ${values.lastName}`,
         leadCompany: values.company || activeLead.companyName,
         leadEmail: values.email,
         assignedUserId: activeLead.assignedUserId || DEFAULT_ASSIGNEE_ID,
-        salespersonName: assignee ? `${assignee.firstName} ${assignee.lastName}` : "Sarah Johnson",
+        salespersonName: host.salespersonName,
         date: dateStr,
         time: selectedSlot,
         duration: selectedType.duration,
-        timezone: "America/New_York",
+        timezone: host.timezone,
         type: selectedType.type,
         status: "Confirmed",
         meetingLink: `https://meet.google.com/ais-${activeLead.id.slice(-6)}`,
@@ -209,6 +231,7 @@ export function BookMeetingPage() {
       date: appointment.date,
       time: appointment.time,
       duration: appointment.duration,
+      timezone: appointment.timezone || host.timezone,
       details: appointment.notes || "Discovery meeting with AI Sales Assistant",
       location: appointment.meetingLink,
     });
@@ -235,7 +258,7 @@ export function BookMeetingPage() {
             </div>
             <div className="flex items-center gap-3">
               <Clock className="h-5 w-5 text-primary" />
-              <p className="text-sm">America/New_York (EST)</p>
+              <p className="text-sm">{host.timezone} ({zone})</p>
             </div>
             <div className="flex items-center gap-3">
               <User className="h-5 w-5 text-primary" />
@@ -266,10 +289,22 @@ export function BookMeetingPage() {
                 setSelectedSlot(null);
               }}
             >
-              Reschedule
+              Book another time
             </Button>
             <Link to="/"><Button variant="ghost" className="w-full">Back to Home</Button></Link>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!USE_MOCKS && !leadIdParam) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <div className="text-center max-w-md">
+          <h1 className="text-xl font-bold mb-2">Let's get to know your project first</h1>
+          <p className="text-muted-foreground mb-4">Submit a demo request, then choose the time that suits you.</p>
+          <Link to="/request-demo"><Button>Request a Demo</Button></Link>
         </div>
       </div>
     );
@@ -295,8 +330,8 @@ export function BookMeetingPage() {
                 <User className="h-5 w-5 text-muted-foreground" />
               </div>
               <div>
-                <p className="font-semibold text-sm">Sarah Johnson</p>
-                <p className="text-xs text-muted-foreground">Sales Manager</p>
+                <p className="font-semibold text-sm">{host.salespersonName || "Sales team"}</p>
+                <p className="text-xs text-muted-foreground">{host.salespersonRole}</p>
               </div>
             </div>
             {selectedType && (
@@ -318,7 +353,7 @@ export function BookMeetingPage() {
                 {selectedSlot && (
                   <div className="flex items-center gap-2 text-foreground font-medium">
                     <Clock className="h-4 w-4 text-primary" />
-                    <span>{selectedSlot} EST</span>
+                    <span>{selectedSlot} {zone}</span>
                   </div>
                 )}
               </div>
@@ -334,7 +369,7 @@ export function BookMeetingPage() {
                     <button
                       key={type.id}
                       type="button"
-                      onClick={() => { setSelectedType(type); setStep(1); }}
+                      onClick={() => { setSelectedType(type); setSelectedSlot(null); setStep(1); }}
                       className="w-full text-left p-4 rounded-lg border border-border hover:border-primary hover:bg-primary/5 transition-all"
                     >
                       <div className="flex items-center gap-3">
@@ -366,23 +401,25 @@ export function BookMeetingPage() {
                     </Button>
                   </div>
                 </div>
+                <p className="text-sm text-muted-foreground mb-2">{months.join(" – ")}</p>
                 <div className="grid grid-cols-7 gap-1.5 mb-6">
                   {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
                     <div key={d} className="text-center text-xs text-muted-foreground font-medium py-1">{d}</div>
                   ))}
                   {daysInView.map((day) => {
-                    const isWeekend = day.getDay() === 0 || day.getDay() === 6;
+                    const isClosed = day < tomorrow || day.getDay() === 0 || day.getDay() === 6;
                     const isSelected = selectedDate && isSameDay(day, selectedDate);
                     return (
                       <button
                         key={day.toISOString()}
                         type="button"
-                        disabled={isWeekend}
-                        onClick={() => { setSelectedDate(day); setStep(2); }}
+                        disabled={isClosed}
+                        aria-label={format(day, "EEEE, MMMM d, yyyy")}
+                        onClick={() => { setSelectedDate(day); setSelectedSlot(null); setStep(2); }}
                         className={cn(
                           "h-9 w-full rounded-lg text-sm font-medium transition-all",
                           isSelected ? "bg-primary text-white" :
-                          isWeekend ? "opacity-30 cursor-not-allowed text-muted-foreground" :
+                          isClosed ? "opacity-30 cursor-not-allowed text-muted-foreground" :
                           "hover:bg-primary/10 text-foreground border border-transparent hover:border-primary/30"
                         )}
                       >
@@ -399,7 +436,14 @@ export function BookMeetingPage() {
                 <button type="button" onClick={() => setStep(1)} className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4">
                   <ChevronLeft className="h-4 w-4" /> Back
                 </button>
-                <h2 className="font-semibold mb-4">Available slots — {formatDate(selectedDate)}</h2>
+                <h2 className="font-semibold">Available slots — {formatDate(selectedDate)}</h2>
+                <p className="text-xs text-muted-foreground mb-4">Times shown in {host.timezone} ({zone})</p>
+                {loadingSlots && <p className="text-sm text-muted-foreground">Loading available times…</p>}
+                {!loadingSlots && slots.length === 0 && (
+                  <p className="text-sm text-muted-foreground">
+                    No time left on this day for a {selectedType?.duration}-minute meeting. Please choose another date.
+                  </p>
+                )}
                 <div className="grid grid-cols-3 gap-2 mb-4">
                   {slots.map((slot) => (
                     <button

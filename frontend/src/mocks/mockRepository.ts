@@ -36,6 +36,7 @@ import type {
 import { STORAGE_KEYS } from "@/lib/constants";
 import { relativeToNow, daysAgo, hoursAgo, minutesAgo, daysFromNow, dateOnlyFromNow } from "@/lib/dates";
 import { computeLeadScore, temperatureFromScore } from "@/lib/score";
+import { patchFromAnswer } from "@/lib/qualificationFlow";
 
 export interface MockDatabase {
   users: User[];
@@ -954,51 +955,21 @@ export function applyQualificationAnswer(
   const lead = getDatabase().leads.find((l) => l.id === leadId);
   if (!lead) throw new Error("Lead not found");
 
-  const patch: Partial<Lead> = { lastInteractionAt: new Date().toISOString() };
-  const lower = answer.toLowerCase();
-
-  if (step === 1) {
-    if (lower.includes("lead")) patch.serviceInterest = "AI Automation";
-    else if (lower.includes("follow")) patch.serviceInterest = "CRM Automation";
-    else if (lower.includes("calendar")) patch.serviceInterest = "n8n Workflow Development";
-    else if (lower.includes("data")) patch.serviceInterest = "Custom Software Development";
-  }
-  if (step === 3) {
-    if (lower.includes("more than")) {
-      patch.budgetMin = 10000;
-      patch.budgetMax = 25000;
-      patch.estimatedValue = 15000;
-    } else if (lower.includes("$5,000")) {
-      patch.budgetMin = 5000;
-      patch.budgetMax = 10000;
-      patch.estimatedValue = 7500;
-    } else if (lower.includes("$3,000")) {
-      patch.budgetMin = 3000;
-      patch.budgetMax = 5000;
-      patch.estimatedValue = 4000;
-    } else if (lower.includes("$1,000")) {
-      patch.budgetMin = 1000;
-      patch.budgetMax = 3000;
-      patch.estimatedValue = 2000;
-    } else {
-      patch.budgetMax = 1000;
-      patch.estimatedValue = 800;
-    }
-  }
-  if (step === 4) {
-    if (lower.includes("immediately")) patch.timeline = "Immediately";
-    else if (lower.includes("30")) patch.timeline = "Within 30 days";
-    else patch.timeline = "Within 3 months";
-  }
-  if (step === 5) patch.decisionAuthority = answer;
+  const patch: Partial<Lead> = {
+    ...patchFromAnswer(lead, step, answer),
+    lastInteractionAt: new Date().toISOString(),
+  };
 
   const nextLead = { ...lead, ...patch };
   const score = computeLeadScore(nextLead).total;
   const thresholds = getDatabase().settings.leadScoring;
   const temperature = temperatureFromScore(score, thresholds);
   const wasHot = lead.temperature === "HOT";
-  const status: LeadStatus =
-    score >= thresholds.autoQualifyAt
+  // Later stages belong to the salesperson: the chat never moves a lead back
+  const automatic = ["NEW", "CONTACTED", "QUALIFYING", "QUALIFIED"].includes(lead.status);
+  const status: LeadStatus = !automatic
+    ? lead.status
+    : score >= thresholds.autoQualifyAt
       ? "QUALIFIED"
       : score >= thresholds.warmThreshold
         ? "QUALIFYING"

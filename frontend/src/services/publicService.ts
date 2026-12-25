@@ -16,6 +16,20 @@ export interface QualificationInfo {
   progress: number;
   missingFields: string[];
   recommendedAction: string;
+  /** Index of the question now asked by the assistant. */
+  nextStep: number;
+  completed: boolean;
+  quickReplies: string[];
+}
+
+export interface PublicConversation extends Conversation {
+  qualification: QualificationInfo;
+}
+
+export interface PublicBookingInfo {
+  salespersonName: string;
+  salespersonRole: string;
+  timezone: string;
 }
 
 export interface PublicMessageResult {
@@ -54,7 +68,7 @@ export const publicService = {
     });
   },
 
-  async getOrCreateConversation(leadId: string): Promise<Conversation> {
+  async getOrCreateConversation(leadId: string): Promise<PublicConversation> {
     return apiClient.post(
       "/public/conversations",
       { leadId },
@@ -83,11 +97,15 @@ export const publicService = {
     );
   },
 
-  async getSlots(date: string, userId?: string): Promise<string[]> {
+  async getBookingInfo(): Promise<PublicBookingInfo> {
+    return apiClient.get("/public/calendar/info", { skipAuth: true, headers: publicHeaders() });
+  },
+
+  async getSlots(date: string, duration: number): Promise<string[]> {
     return apiClient.get("/public/calendar/slots", {
       skipAuth: true,
       headers: publicHeaders(),
-      params: { date, userId },
+      params: { date, duration },
     });
   },
 
