@@ -54,6 +54,9 @@ test.describe("Public lead flow", () => {
     );
     await page.getByRole("button", { name: /Next/i }).click();
 
+    // A new step opens without errors: "Next" must not submit it
+    await expect(page.getByText("Preferences & Confirmation")).toBeVisible();
+    await expect(page.getByText("You must accept to proceed")).toHaveCount(0);
     await selectOption(page, "Select channel", "Email");
     await page.getByRole("checkbox").click();
     await page.getByRole("button", { name: /Submit Request/i }).click();

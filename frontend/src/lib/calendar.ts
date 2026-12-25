@@ -1,3 +1,5 @@
+import type { Appointment } from "@/types";
+
 /** "EST", "GMT+1"…: short name of a time zone on a given day. */
 export function timeZoneName(timeZone: string, date: Date = new Date()): string {
   try {
@@ -30,4 +32,15 @@ export function getGoogleCalendarUrl(appt: {
   if (appt.details) url.searchParams.set("details", appt.details);
   if (appt.location) url.searchParams.set("location", appt.location);
   return url.toString();
+}
+
+/** Confirmed meetings still to come, the closest first. Hours are those of each meeting's zone. */
+export function nextMeetings(appointments: Appointment[], limit: number, now = new Date()): Appointment[] {
+  const localNow = (timeZone: string) =>
+    now.toLocaleString("sv-SE", { timeZone, dateStyle: "short", timeStyle: "short" });
+  const start = (a: Appointment) => `${a.date} ${a.time}`;
+  return appointments
+    .filter((a) => a.status === "Confirmed" && start(a) >= localNow(a.timezone))
+    .sort((a, b) => start(a).localeCompare(start(b)))
+    .slice(0, limit);
 }

@@ -34,7 +34,8 @@ export interface PublicBookingInfo {
 
 export interface PublicMessageResult {
   conversation: Conversation;
-  assistantMessage: Message;
+  /** Null while a salesperson is answering. */
+  assistantMessage: Message | null;
   lead: Lead;
   qualification: QualificationInfo;
 }

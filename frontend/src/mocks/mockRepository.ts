@@ -526,6 +526,8 @@ export function addMessage(
     conv.lastMessage = content;
     conv.lastMessageAt = message.timestamp;
     if (sender === "user") conv.unreadCount += 1;
+    // A salesperson has answered: the conversation is theirs, the assistant stays out
+    if (sender === "agent") conv.status = "assigned";
     d.messages = [...d.messages, message];
   });
   return message;
@@ -977,14 +979,15 @@ export function applyQualificationAnswer(
           ? "CONTACTED"
           : lead.status;
 
+  const becameHot = !wasHot && temperature === "HOT";
   const updated = updateLead(leadId, {
     ...patch,
     score,
     temperature,
     status,
+    priority: becameHot && lead.priority !== "Urgent" ? "High" : lead.priority,
   });
 
-  const becameHot = !wasHot && temperature === "HOT";
   if (becameHot) {
     createNotification({
       title: "Hot lead detected",

@@ -1,4 +1,4 @@
-import type { Lead, Message } from "@/types";
+import type { Conversation, Lead, Message } from "@/types";
 import { USE_MOCKS } from "@/lib/constants";
 import { getPublicSession } from "@/lib/publicSession";
 import {
@@ -24,14 +24,21 @@ export interface ChatSession {
   /** Index of the question in progress. */
   step: number;
   quickReplies: string[];
+  /** A salesperson is in the conversation, or has been asked for. */
+  withPerson: boolean;
 }
 
 export interface ChatTurn {
   lead: Lead;
-  reply: string;
+  /** Null while a salesperson is answering: the assistant stays out. */
+  reply: string | null;
   step: number;
   quickReplies: string[];
+  withPerson: boolean;
 }
+
+const isWithPerson = (status: Conversation["status"]) =>
+  status === "human_handoff" || status === "assigned";
 
 async function openDemoChat(leadId: string): Promise<ChatSession> {
   const [lead, conversation] = await Promise.all([
@@ -42,13 +49,15 @@ async function openDemoChat(leadId: string): Promise<ChatSession> {
   if (!messages.some((m) => m.sender === "ai")) {
     messages.push(await conversationService.sendMessage(conversation.id, openingMessage(lead), "ai"));
   }
+  const withPerson = isWithPerson(conversation.status);
   const step = stepFromMessage(messages.filter((m) => m.sender === "ai").at(-1)?.content);
   return {
     lead,
     conversationId: conversation.id,
     messages,
     step,
-    quickReplies: conversation.humanHandoffRequested ? [] : quickRepliesFor(step, lead.temperature),
+    quickReplies: withPerson ? [] : quickRepliesFor(step, lead.temperature),
+    withPerson,
   };
 }
 
@@ -60,13 +69,25 @@ async function answerDemoChat(session: ChatSession, text: string): Promise<ChatT
   const say = async (reply: string, quickReplies: string[]): Promise<ChatTurn> => {
     await conversationService.sendMessage(conversationId, text, "user");
     await conversationService.sendMessage(conversationId, reply, "ai");
-    return { lead, reply, step, quickReplies };
+    return { lead, reply, step, quickReplies, withPerson: false };
   };
 
+  const { status } = await conversationService.getOrCreateForLead(lead.id);
+  if (status === "assigned") {
+    await conversationService.sendMessage(conversationId, text, "user");
+    return { lead, reply: null, step, quickReplies: [], withPerson: true };
+  }
+  if (status === "human_handoff") {
+    const turn = await say(
+      "Your message has been passed on to our team. A specialist will answer you here or by email.",
+      []
+    );
+    return { ...turn, withPerson: true };
+  }
   if (!suggested && isHandoffRequest(text)) {
     const turn = await say("Of course. A specialist from our team will take over this conversation.", []);
     await conversationService.requestHandoff(conversationId);
-    return turn;
+    return { ...turn, withPerson: true };
   }
   if (!suggested && isBookingRequest(text)) {
     return say("With pleasure — pick the time that suits you best.", [BOOK_REPLY]);
@@ -86,6 +107,7 @@ async function answerDemoChat(session: ChatSession, text: string): Promise<ChatT
     reply,
     step: nextStep,
     quickReplies: QUESTIONS[nextStep] ? quickRepliesFor(nextStep, result.temperature) : CLOSING_REPLIES,
+    withPerson: false,
   };
 }
 
@@ -104,6 +126,7 @@ export const chatService = {
       messages: conversation.messages ?? [],
       step: conversation.qualification.nextStep,
       quickReplies: conversation.qualification.quickReplies,
+      withPerson: isWithPerson(conversation.status),
     };
   },
 
@@ -117,9 +140,10 @@ export const chatService = {
     );
     return {
       lead: result.lead,
-      reply: result.assistantMessage.content,
+      reply: result.assistantMessage?.content ?? null,
       step: result.qualification.nextStep,
       quickReplies: result.qualification.quickReplies,
+      withPerson: isWithPerson(result.conversation.status),
     };
   },
 };

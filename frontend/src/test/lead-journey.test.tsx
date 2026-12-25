@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { getGoogleCalendarUrl, timeZoneName } from "@/lib/calendar";
+import { getGoogleCalendarUrl, nextMeetings, timeZoneName } from "@/lib/calendar";
 import { cumulativeFunnel } from "@/lib/funnel";
 import { QUESTIONS, isBookingRequest, patchFromAnswer } from "@/lib/qualificationFlow";
 import { computeLeadScore, parseBudgetRange } from "@/lib/score";
+import { ConversationsPage } from "@/pages/app/ConversationsPage";
 import { BookMeetingPage } from "@/pages/public/BookMeetingPage";
 import { createAppointment, createLead, getDatabase, resetDatabase } from "@/mocks/mockRepository";
 import { appointmentService } from "@/services/appointmentService";
 import { chatService } from "@/services/chatService";
-import type { Lead, PipelineMetric } from "@/types";
+import type { Appointment, Lead, PipelineMetric } from "@/types";
 
 const ANSWERS = ["I need AI automation", "Lead qualification", "HubSpot", "More than $10,000", "Immediately", "Yes, I decide"];
 
@@ -108,6 +110,31 @@ describe("visitor chat (demo mode)", () => {
     expect(turn.quickReplies).toEqual([]);
     expect(getDatabase().conversations.find((c) => c.id === session.conversationId)?.humanHandoffRequested).toBe(true);
   });
+
+  it("leaves the conversation to the salesperson who answers from the CRM", async () => {
+    const lead = newLead();
+    const session = await chatService.open(lead.id);
+    const reply = "Hello Nadia, I can prepare a quote today.";
+    Element.prototype.scrollIntoView = vi.fn(); // not available in jsdom
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ConversationsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    fireEvent.click((await screen.findAllByText("Nadia Berg"))[0]);
+    const input = screen.getByPlaceholderText("Type a message…");
+    fireEvent.change(input, { target: { value: reply } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getAllByText(reply).length).toBeGreaterThan(1), { timeout: 3000 });
+
+    const turn = await chatService.answer(session, "Perfect, thank you");
+    expect(turn.reply).toBeNull();
+    const seen = await chatService.open(lead.id);
+    expect(seen.messages.map((m) => m.sender)).toEqual(["ai", "agent", "user"]);
+    expect(seen.quickReplies).toEqual([]);
+  });
 });
 
 describe("booking", () => {
@@ -157,6 +184,20 @@ describe("booking", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lists the closest meetings first, without the past ones", () => {
+    const meeting = (id: string, date: string, time: string, status = "Confirmed") =>
+      ({ id, date, time, status, timezone: "America/New_York" }) as Appointment;
+    const list = [
+      meeting("later", "2027-01-06", "16:30"),
+      meeting("cancelled", "2026-12-28", "09:00", "Cancelled"),
+      meeting("next", "2026-12-28", "15:00"),
+      meeting("past", "2026-12-28", "09:00"),
+    ];
+    const now = new Date("2026-12-28T15:30:00Z"); // 10:30 in New York
+    expect(nextMeetings(list, 4, now).map((m) => m.id)).toEqual(["next", "later"]);
+    expect(nextMeetings(list, 1, now).map((m) => m.id)).toEqual(["next"]);
   });
 
   it("keeps the hour of the meeting's own time zone in Google Calendar", () => {

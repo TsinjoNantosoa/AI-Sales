@@ -51,17 +51,16 @@ export function getStatusColor(status: LeadStatus) {
   return map[status];
 }
 
+/** Same bands as the temperature: HOT from 70, WARM from 40. */
 export function getScoreColor(score: number) {
-  if (score >= 80) return "text-red-600 dark:text-red-400";
-  if (score >= 60) return "text-orange-600 dark:text-orange-400";
-  if (score >= 40) return "text-yellow-600 dark:text-yellow-400";
+  if (score >= 70) return "text-red-600 dark:text-red-400";
+  if (score >= 40) return "text-orange-600 dark:text-orange-400";
   return "text-blue-600 dark:text-blue-400";
 }
 
 export function getScoreBg(score: number) {
-  if (score >= 80) return "bg-red-500";
-  if (score >= 60) return "bg-orange-500";
-  if (score >= 40) return "bg-yellow-500";
+  if (score >= 70) return "bg-red-500";
+  if (score >= 40) return "bg-orange-500";
   return "bg-blue-500";
 }
 

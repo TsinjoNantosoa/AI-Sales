@@ -8,13 +8,19 @@ import { cn } from "@/lib/utils";
 import { chatService, type ChatSession } from "@/services/chatService";
 import { QUESTIONS, isBookingRequest } from "@/lib/qualificationFlow";
 import { getPublicLeadId } from "@/lib/publicSession";
+import { UserAvatar } from "@/components/common/Avatar";
+import type { Message } from "@/types";
 import { toast } from "sonner";
 
 interface ChatMessage {
   id: string;
   content: string;
-  sender: "user" | "ai";
+  sender: Message["sender"];
+  senderName?: string;
 }
+
+const toChatMessages = (messages: Message[]): ChatMessage[] =>
+  messages.map(({ id, content, sender, senderName }) => ({ id, content, sender, senderName }));
 
 export function ChatPage() {
   const [params] = useSearchParams();
@@ -28,6 +34,8 @@ export function ChatPage() {
   const [isTyping, setIsTyping] = useState(false);
   const [loading, setLoading] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  /** Counts the visitor's messages, to drop a refresh that started before one of them. */
+  const turnRef = useRef(0);
 
   const lead = session?.lead ?? null;
   const score = lead?.score ?? 0;
@@ -45,13 +53,7 @@ export function ChatPage() {
       .then((opened) => {
         if (!active) return;
         setSession(opened);
-        setMessages(
-          opened.messages.map((m) => ({
-            id: m.id,
-            content: m.content,
-            sender: m.sender === "user" ? "user" : "ai",
-          }))
-        );
+        setMessages(toChatMessages(opened.messages));
       })
       .catch(() => {
         if (active) toast.error("Lead not found. Please submit a demo request first.");
@@ -64,6 +66,23 @@ export function ChatPage() {
     };
   }, [leadId]);
 
+  // A salesperson can answer at any time from the CRM: bring in what they write
+  const conversationId = session?.conversationId;
+  const withPerson = session?.withPerson ?? false;
+  useEffect(() => {
+    if (!conversationId || isTyping) return;
+    const timer = setInterval(async () => {
+      const turn = turnRef.current;
+      const fresh = await chatService.open(leadId).catch(() => null);
+      if (!fresh || turn !== turnRef.current) return;
+      setSession(fresh);
+      setMessages((prev) =>
+        prev.length === fresh.messages.length ? prev : toChatMessages(fresh.messages)
+      );
+    }, withPerson ? 4000 : 10000);
+    return () => clearInterval(timer);
+  }, [conversationId, isTyping, leadId, withPerson]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
@@ -71,14 +90,18 @@ export function ChatPage() {
   const sendMessage = async (text: string) => {
     const content = text.trim();
     if (!content || !session || isTyping) return;
+    turnRef.current += 1;
 
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), content, sender: "user" }]);
     setInput("");
     setIsTyping(true);
     try {
       const turn = await chatService.answer(session, content);
-      setMessages((prev) => [...prev, { id: crypto.randomUUID(), content: turn.reply, sender: "ai" }]);
-      setSession({ ...session, lead: turn.lead, step: turn.step, quickReplies: turn.quickReplies });
+      const { reply, ...progress } = turn;
+      if (reply !== null) {
+        setMessages((prev) => [...prev, { id: crypto.randomUUID(), content: reply, sender: "ai" }]);
+      }
+      setSession({ ...session, ...progress });
       if (turn.lead.temperature === "HOT" && session.lead.temperature !== "HOT") {
         toast.success("You're now a hot lead — booking recommended!");
       }
@@ -156,20 +179,34 @@ export function ChatPage() {
           {messages.map((msg) => (
             <div key={msg.id}>
               <div className={cn("flex items-end gap-2", msg.sender === "user" ? "flex-row-reverse" : "flex-row")}>
-                <div className={cn(
-                  "h-7 w-7 rounded-full flex items-center justify-center shrink-0 overflow-hidden",
-                  msg.sender === "ai" ? "bg-slate-900 p-0.5" : "bg-muted"
-                )}>
-                  {msg.sender === "ai" ? (
-                    <BrandMark size="sm" className="h-4 w-4" />
-                  ) : (
-                    <User className="h-3.5 w-3.5" />
-                  )}
-                </div>
+                {msg.sender === "agent" ? (
+                  <UserAvatar
+                    firstName={msg.senderName?.split(" ")[0] || "Sales"}
+                    lastName={msg.senderName?.split(" ")[1] || ""}
+                    id={msg.senderName || "agent"}
+                    size="sm"
+                  />
+                ) : (
+                  <div className={cn(
+                    "h-7 w-7 rounded-full flex items-center justify-center shrink-0 overflow-hidden",
+                    msg.sender === "ai" ? "bg-slate-900 p-0.5" : "bg-muted"
+                  )}>
+                    {msg.sender === "ai" ? (
+                      <BrandMark size="sm" className="h-4 w-4" />
+                    ) : (
+                      <User className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                )}
                 <div className={cn(
                   "max-w-[80%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap",
-                  msg.sender === "ai" ? "bg-card border rounded-bl-sm" : "bg-primary text-primary-foreground rounded-br-sm"
+                  msg.sender === "user" ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-card border rounded-bl-sm"
                 )}>
+                  {msg.sender === "agent" && (
+                    <p className="text-[11px] font-semibold text-primary mb-0.5">
+                      {msg.senderName || "Our team"}
+                    </p>
+                  )}
                   {msg.content}
                 </div>
               </div>

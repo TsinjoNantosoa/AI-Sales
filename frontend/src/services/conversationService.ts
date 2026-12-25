@@ -95,11 +95,12 @@ export const conversationService = {
   async sendMessage(
     conversationId: string,
     content: string,
-    sender: Message["sender"] = "user"
+    sender: Message["sender"] = "user",
+    senderName?: string
   ): Promise<Message> {
     if (USE_MOCKS) {
       await delay(200);
-      return addMessage(conversationId, content, sender);
+      return addMessage(conversationId, content, sender, senderName);
     }
     return apiClient.post(`/conversations/${conversationId}/messages`, { content, sender });
   },
@@ -116,16 +117,6 @@ export const conversationService = {
       return applyQualificationAnswer(leadId, step, answer);
     }
     return apiClient.post(`/conversations/${conversationId}/qualify`, { leadId, step, answer });
-  },
-
-  async getAIResponse(conversationId: string, userMessage: string): Promise<{ message: string }> {
-    if (USE_MOCKS) {
-      await delay(500);
-      const reply = "Thanks for your message. Let me continue your qualification.";
-      await addMessage(conversationId, reply, "ai");
-      return { message: reply };
-    }
-    return apiClient.post(`/conversations/${conversationId}/ai-reply`, { message: userMessage });
   },
 
   async requestHandoff(conversationId: string): Promise<Conversation> {

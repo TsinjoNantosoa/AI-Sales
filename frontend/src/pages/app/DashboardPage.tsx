@@ -15,6 +15,7 @@ import { analyticsService, dashboardService } from "@/services/dashboardService"
 import { leadService } from "@/services/leadService";
 import { appointmentService } from "@/services/appointmentService";
 import { teamService } from "@/services/teamService";
+import { nextMeetings } from "@/lib/calendar";
 import { queryKeys } from "@/lib/queryKeys";
 import { useAuthStore } from "@/stores/authStore";
 import { cn, formatCurrency, formatDate, timeAgo } from "@/lib/utils";
@@ -75,7 +76,7 @@ export function DashboardPage() {
 
   const hotLeads = leads.filter((l) => l.temperature === "HOT").slice(0, 5);
   const recentActs = activities.slice(0, 6);
-  const upcomingAppts = appointments.filter((a) => a.status === "Confirmed").slice(0, 4);
+  const upcomingAppts = nextMeetings(appointments, 4);
   const getUserName = (id?: string) => {
     const u = users.find((u) => u.id === id);
     return u ? `${u.firstName} ${u.lastName}` : "Unassigned";

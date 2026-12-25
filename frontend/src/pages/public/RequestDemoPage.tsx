@@ -325,12 +325,13 @@ export function RequestDemoPage() {
             ) : (
               <Link to="/"><Button type="button" variant="ghost"><ArrowLeft className="h-4 w-4 mr-2" /> Cancel</Button></Link>
             )}
+            {/* Two keys: without them the click on "Next" lands on the new submit button */}
             {step < 2 ? (
-              <Button type="button" onClick={nextStep}>
+              <Button key="next" type="button" onClick={nextStep}>
                 Next <ArrowRight className="h-4 w-4 ml-2" />
               </Button>
             ) : (
-              <Button type="submit" disabled={loading}>
+              <Button key="submit" type="submit" disabled={loading}>
                 {loading ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Submitting...</> : "Submit Request"}
               </Button>
             )}

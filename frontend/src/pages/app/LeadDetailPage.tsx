@@ -194,7 +194,9 @@ export function LeadDetailPage() {
               <p className="text-xs text-muted-foreground mt-1">
                 Next action:{" "}
                 <span className="font-medium text-foreground">
-                  {lead.temperature === "HOT" || lead.status === "QUALIFIED"
+                  {appointments.some((a) => a.status === "Confirmed")
+                    ? "Prepare the meeting"
+                    : lead.temperature === "HOT" || lead.status === "QUALIFIED"
                     ? "Book a meeting"
                     : "Continue qualification"}
                 </span>

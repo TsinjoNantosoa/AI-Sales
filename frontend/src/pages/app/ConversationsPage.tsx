@@ -38,7 +38,6 @@ export function ConversationsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [messageInput, setMessageInput] = useState("");
-  const [isTyping, setIsTyping] = useState(false);
   // Mobile: show list (false) or chat (true)
   const [showChat, setShowChat] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -49,6 +48,8 @@ export function ConversationsPage() {
       currentUserId: user?.id,
       role: user?.role,
     }),
+    // Visitors keep writing while the inbox is open
+    refetchInterval: 10000,
   });
 
   const selectedConv = conversations.find((c) => c.id === selectedId);
@@ -59,18 +60,18 @@ export function ConversationsPage() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [selectedConv?.messages, isTyping]);
+  }, [selectedId, selectedConv?.messages.length]);
 
   const sendMutation = useMutation({
     mutationFn: (content: string) =>
-      conversationService.sendMessage(selectedId!, content, "agent"),
-    onSuccess: async () => {
-      qc.invalidateQueries({ queryKey: ["conversations"] });
-      setIsTyping(true);
-      await new Promise((r) => setTimeout(r, 1200));
-      await conversationService.getAIResponse(selectedId!, messageInput);
-      setIsTyping(false);
-      qc.invalidateQueries({ queryKey: ["conversations"] });
+      conversationService.sendMessage(
+        selectedId!, content, "agent", user ? `${user.firstName} ${user.lastName}` : undefined
+      ),
+    // The answer comes from a person: the assistant does not add anything after it
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["conversations"] }),
+    onError: (err, content) => {
+      setMessageInput(content);
+      toast.error(err instanceof Error ? err.message : "Message not sent");
     },
   });
 
@@ -285,25 +286,12 @@ export function ConversationsPage() {
                     {msg.senderName && msg.sender !== "user" && (
                       <p className="text-[10px] font-semibold mb-0.5 opacity-60">{msg.senderName}</p>
                     )}
-                    <p className="leading-relaxed">{msg.content}</p>
+                    <p className="leading-relaxed whitespace-pre-wrap">{msg.content}</p>
                     <p className="text-[10px] opacity-40 mt-1 text-right">{timeAgo(msg.timestamp)}</p>
                   </div>
                 </div>
               ))}
 
-              {/* Typing Indicator */}
-              {isTyping && (
-                <div className="flex items-end gap-2 flex-row-reverse">
-                  <div className="h-7 w-7 rounded-full bg-primary flex items-center justify-center shrink-0 shadow-sm overflow-hidden p-0.5">
-                    <BrandMark size="sm" className="h-4 w-4" />
-                  </div>
-                  <div className="bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 rounded-2xl px-4 py-3 flex items-center gap-1 border border-blue-100 dark:border-blue-800/30">
-                    <span className="typing-dot h-2 w-2 rounded-full bg-blue-500" />
-                    <span className="typing-dot h-2 w-2 rounded-full bg-blue-500" />
-                    <span className="typing-dot h-2 w-2 rounded-full bg-blue-500" />
-                  </div>
-                </div>
-              )}
               <div ref={messagesEndRef} />
             </div>
 
@@ -375,7 +363,7 @@ export function ConversationsPage() {
             ].map((item) => (
               <div key={item.label}>
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{item.label}</p>
-                <p className="text-xs mt-0.5 break-all capitalize">{item.value}</p>
+                <p className={cn("text-xs mt-0.5 break-all", item.label !== "Email" && "capitalize")}>{item.value}</p>
               </div>
             ))}
             {selectedConv.summary && (
