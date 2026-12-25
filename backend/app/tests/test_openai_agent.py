@@ -7,7 +7,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
 from openai import APITimeoutError, RateLimitError
 from pydantic import ValidationError
@@ -341,7 +340,8 @@ async def test_openai_retries_then_succeeds():
 
 @pytest.mark.asyncio
 async def test_openai_retries_exhausted_on_429():
-    response = httpx.Response(429, request=httpx.Request("POST", "https://api.openai.com"))
+    # A mock on purpose: the HTTP response class used by the OpenAI SDK depends on its version.
+    response = MagicMock(status_code=429, headers={})
     err = RateLimitError(message="rate limited", response=response, body=None)
     with patch("app.agents.openai_provider.get_settings") as gs:
         gs.return_value = SimpleNamespace(
